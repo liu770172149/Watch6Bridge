@@ -48,7 +48,7 @@ IDE 能使用内置工具时，终端 PATH 里可能没有对应命令。Windows
 
 - 阅读文档无需 Android 或鸿蒙 SDK。当前仓库根目录没有统一构建命令。
 - 如需运行 FinTune，先复制整个 `code/fintune/` 到仓库外。在副本根目录将 `build-profile.json5.example` 复制为 `build-profile.json5`。通过 DevEco Studio 配置本机调试签名并替换模板中的占位项。用本人开发账号完成设备授权，开启手表开发者模式，用 HDC 确认目标后再运行。
-- WatchLink 是独立的参考项目。其 Gradle 配置中的 SDK 37 和 Java 17 编译目标仅适用于该快照。无需安装 LSPosed 或构建 WatchLink 来启动本项目开发。
+- 本项目不依赖 LSPosed 或第三方宿主注入模块。
 - 自研工程创建后，用 DevEco Studio 打开 `watch/`，用 Android Studio 打开 `android/`。分别生成调试包，先验证两台真机可以启动首页。将实际通过的 IDE、SDK、构建命令和设备版本写入[进度](PROGRESS.md)。
 - 每台机器单独配置 SDK 路径和调试签名。不要复制他人的密钥、密码、签名描述文件或 IDE 缓存到 Git。应用签名与局域网 HTTPS 身份验证分开管理。
 
