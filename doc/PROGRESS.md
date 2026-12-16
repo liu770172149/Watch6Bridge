@@ -3,7 +3,7 @@
 ## 当前音乐工作线（2026-12-16）
 
 - 新增 WATCH 6 独立 unsigned HAP 构建脚本与 Actions，锁定官方 CLI 26.0.0.865 / Hvigor 6.26.9 / JDK 21。需要所有者提供官网有效下载 URL 与独立核验 SHA-256（repository secrets），未得到 SDK 时预检明确失败；不发布、不签名。
-- 新增 PlaybackIntent 播放代际与用户意图保护、取消延迟重试、断网回调隔离、后台任务/AVSession 释放、封面 HTTP/ImageSource/PixelMap 清理。暂停后系统媒体会话会释放，系统外部恢复能力待真机验证；旧事件与并发行为仍需 ArkTS 和真机检验。新增 16 个可移植生命周期断言（与原 21 项合计 37），本次结果以 Actions 为准。
+- 新增 PlaybackIntent 播放代际与用户意图保护、取消延迟重试、断网回调隔离、后台任务/AVSession 释放、封面 HTTP/ImageSource/PixelMap 清理。暂停后系统媒体会话会释放，系统外部恢复能力待真机验证；旧事件与并发行为仍需 ArkTS 和真机检验。新增 16 个可移植生命周期断言（与原 21 项合计 37），GitHub Actions [49760650901](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650901) 已通过，日志 `Passed 37 protocol/lifecycle assertions`。HAP [49760650962](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650962) 预检失败：缺少官方工具包 URL 与 SHA-256，JDK 选择、SDK 下载及 ArkTS 编译均未执行，无 HAP。
 
 - dev/watch-music 从 dca9b8e 创建。W1 迁移 FinTune 音乐源码至 watch/，保留独立包名；增加 Jellyfin 音频流接口、HTTPS 地址约束、内存会话、网络注册与歌词 ticks 修正。
 - W1 提交 fbc0138：已从远端回读 3 个纯协议 .ets、测试 TS 与 Python 脚本，5 个文件的 Git blob SHA 与本地副本逐个一致；当前云端 Node 22.16.0 / TypeScript 5.8.3 实际运行通过 21 项断言（HTTPS 校验、Jellyfin 音频流参数与断点偏移、群晖 API 发现与路径/版本检查）。独立 GitHub Actions 协议测试 [49759480343](https://github.com/liu770172149/Watch6Bridge/actions/runs/49759480343) 已通过，Node 22.23.5 / TypeScript 5.8.3，日志 `Passed 21 protocol assertions`。尚无 HAP 编译/签名/真机证据。AVSession 停止/暂停生命周期、延迟重试及资源释放需进一步修复。

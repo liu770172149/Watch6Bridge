@@ -25,3 +25,9 @@ watch-hap.yml 只在 dev/watch-music 的 watch/ 变更或该分支的手动触�
 未签名 HAP 不是可直接安装的 WATCH 6 测试包。需要所有者在受信任本地 DevEco Studio 环境用匹配应用包名、设备授权的调试证书和 Profile 签名后，通过 HDC 安装。不要在公开 CI 上传真实设备 Profile、私钥或签名密码。
 
 当前 SDK URL / 校验值尚未取得，不代表已有 HAP；以实际 Actions 日志为准。
+
+## 首次云端执行记录（2026-12-16）
+
+- 源码 d739037e，HAP run [49760650962](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650962) checkout 成功，官方 SDK 配置预检失败（exit 1）；下载、编译和上传步骤跳过。没有 ArkTS 编译错误可供定位，也没有 HAP 产物。
+- 协议与生命周期 run [49760650901](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650901) 成功，TypeScript 5.8.3，37 项断言通过。
+- 配置两项仓库 Secret 后重跑失败的 HAP run，先确认工具链与实际 ArkTS 编译日志。
