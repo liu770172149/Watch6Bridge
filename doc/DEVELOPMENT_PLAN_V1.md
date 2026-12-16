@@ -66,7 +66,7 @@ Shizuku 和 Dhizuku 仅作为可选扩展，首版不依赖这两个工具。
 ```text
 Watch6Bridge/
 ├── AGENTS.md                开发交接约定
-├── code/                    已有参考快照（fintune 和 WatchLink）
+├── code/                    已有参考快照（FinTune）
 ├── android/                 Android 手机伴侣
 │   └── app/
 ├── watch/                   HarmonyOS 手表应用
@@ -286,8 +286,8 @@ Watch6Bridge/
 ## 八、参考项目与仓库交付
 
 - **FinTune** 提供 HarmonyOS API 26 工程、圆屏 UI、网络管理和真机部署参考。
-- **WatchLink** 提供实时活动识别、去重和生命周期设计参考。首版独立实现业务代码，避免直接引入 GPLv3 源码造成未评估的许可证义务。
+- 业务识别、去重与生命周期管理采用独立实现，不直接引入第三方 GPL 源码。
 - Android 官方文档 [NotificationListenerService](https://developer.android.com/reference/android/service/notification/NotificationListenerService)
 - 华为开发者文档 [Wear Engine](https://developer.huawei.com/consumer/cn/hms/huawei-wearengine/)
 
-两个项目的参考快照均已收录在 code/ 下。详见[参考源码导读](REFERENCE.md)。后续实施以[架构说明](ARCHITECTURE.md)、[通信协议草案](PROTOCOL.md)和[验收清单](TESTING.md)为依据。同步更新[进度](PROGRESS.md)，分别记录模拟结果和真机结果。
+FinTune 参考快照收录在 `code/fintune/` 下。详见[参考源码导读](REFERENCE.md)。后续实施以[架构说明](ARCHITECTURE.md)、[通信协议草案](PROTOCOL.md)和[验收清单](TESTING.md)为依据。同步更新[进度](PROGRESS.md)，分别记录模拟结果和真机结果。

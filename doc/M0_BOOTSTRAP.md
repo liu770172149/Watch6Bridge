@@ -6,7 +6,7 @@
 - android/：独立 Kotlin + Compose 工程、通知访问授权入口、默认网络类别、显式选择来源的字段存在性计数；不读取值、不保存原文、不联网。测试覆盖未授权来源、计数、断开和停止。
 - watch/：独立 API 26 wearable Stage 工程、圆屏首页、生命周期日志、无签名构建模板。
 - 开发工具选择为候选：Android AGP 8.13.2 / Gradle 8.13 / JDK 17 / Kotlin 2.2.21 / SDK 36；WATCH 6 API 26。Android Wrapper 由本机可信 Gradle 生成，Hvigor 使用 IDE 工具链。
-- 未复制 WatchLink GPL 业务实现。两个 code/ 参考快照不得修改。
+- 自研业务代码独立实现，不直接引入第三方 GPL 业务实现；保留 FinTune 参考快照。
 
 ## 真机验收（部分通过，见下方记录）
 | ID | 操作 | 预期 |
@@ -57,13 +57,13 @@
 
 ## v0.1.1-dev 云端结果
 
-- 2026-12-16：v0.1.1-dev 源码 `3063d61` 的 [GitHub Actions 49741008128](https://github.com/liu770172149/Watch6Bridge/actions/runs/49741008128) build 和 publish 均 success，日志确认单元测试任务通过、BUILD SUCCESSFUL、v2 APK 签名及 SHA-256 校验。已发布 [android-dev-7.1-3063d61b](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-7.1-3063d61b)，APK 26040927 字节，SHA-256 `987c9b060adf4b59036d454ebba4376e5600da038e3dd2690394449ac1f5afd8`。新增 16 项测试方法，原有 3 项保留；未做新版真机验证。
+- 2026-12-16：v0.1.1-dev 源码 `3063d61` 的 [GitHub Actions 49741008128](https://github.com/liu770172149/Watch6Bridge/actions/runs/49741008128) build 和 publish 均 success，日志确认单元测试任务通过、BUILD SUCCESSFUL、v2 APK 签名及 SHA-256 校验。历史构建通过，旧版 APK 附件已下架。新增 16 项测试方法，原有 3 项保留；未做新版真机验证。
 
 ## v0.1.1-dev 真机导航失败记录
 
 2026-12-16：用户提交 v0.1.1-dev 高德导航三张真机截图，ColorOS 流体云依次显示直行 90 米、直行 74 米、右转 42 米；三张截图普通通知发布/更新均为 1、撤销 0、标题 1、正文 1、展开正文 0、进度 1，导航状态变化 0、重复 0、未识别 1。证实本次测试区间普通通知回调未反映流体云变化，现有三字段解析未成功。不能据此断定所有普通通知字段或公开 API 均不可用。尚未验证导航结束撤销。截图未入库。
 
-后续建议（未实现）：在普通通知授权范围内验证 `EXTRA_SUB_TEXT`、`EXTRA_TITLE_BIG`、`EXTRA_SHORT_CRITICAL_TEXT`、promoted/ongoing 元数据以及公开通知 Bundle 中已知 OEM 扩展字段的存在性。显式开启短时前台诊断，使用 `getActiveNotifications()` 比较选中高德的结构化快照变化；只保存内存计数、字段类型/长度区间和允许的导航字段，不保存原始通知、地址、坐标或完整 JSON。独立记录回调与主动快照统计。若仍无更新，研究官方开放接口或用户主动授权的可访问 UI 数据，单独评估可行性，不直接引入 WatchLink 的 UMS 宿主注入或私有 Provider 访问，不改变首版免 Root 边界。
+后续建议（未实现）：在普通通知授权范围内验证 `EXTRA_SUB_TEXT`、`EXTRA_TITLE_BIG`、`EXTRA_SHORT_CRITICAL_TEXT`、promoted/ongoing 元数据以及公开通知 Bundle 中已知 OEM 扩展字段的存在性。显式开启短时前台诊断，使用 `getActiveNotifications()` 比较选中高德的结构化快照变化；只保存内存计数、字段类型/长度区间和允许的导航字段，不保存原始通知、地址、坐标或完整 JSON。独立记录回调与主动快照统计。若仍无更新，研究官方开放接口或用户主动授权的可访问 UI 数据，单独评估可行性，不直接引入 UMS 宿主注入或私有 Provider 访问，不改变首版免 Root 边界。
 
 ## v0.1.2-dev 验收（待执行）
 
@@ -75,4 +75,4 @@
 
 ## v0.1.2-dev 云端结果
 
-- 2026-12-16：v0.1.2-dev 源码 `7555a3e` 的 [GitHub Actions 49745194185](https://github.com/liu770172149/Watch6Bridge/actions/runs/49745194185) build、publish 均 success；单元测试任务、APK v2 签名、SHA-256 校验通过，日志 BUILD SUCCESSFUL in 3m 18s。已发布 [android-dev-8.1-7555a3e8](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-8.1-7555a3e8)，APK 26172409 字节，SHA-256 `4947ea7af543e34fa68bec98f86b7e76ed1ad143c217178b9d215f71616e238c`。11 项新增测试方法；Shizuku 授权、UMS 声明权限、通知快照均待真机验证，不代表 UMS 数据可读。
+- 2026-12-16：v0.1.2-dev 源码 `7555a3e` 的 [GitHub Actions 49745194185](https://github.com/liu770172149/Watch6Bridge/actions/runs/49745194185) build、publish 均 success；单元测试任务、APK v2 签名、SHA-256 校验通过，日志 BUILD SUCCESSFUL in 3m 18s。历史构建通过，旧版 APK 附件已下架。11 项新增测试方法；Shizuku 授权、UMS 声明权限、通知快照均待真机验证，不代表 UMS 数据可读。

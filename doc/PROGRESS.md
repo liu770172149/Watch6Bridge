@@ -13,20 +13,22 @@
 
 ## 已有证据
 
-- 2026-12-16：v0.1.2-dev 源码 `7555a3e` 的 [GitHub Actions 49745194185](https://github.com/liu770172149/Watch6Bridge/actions/runs/49745194185) build、publish 均 success；单元测试任务、APK v2 签名、SHA-256 校验通过，日志 BUILD SUCCESSFUL in 3m 18s。已发布 [android-dev-8.1-7555a3e8](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-8.1-7555a3e8)，APK 26172409 字节，SHA-256 `4947ea7af543e34fa68bec98f86b7e76ed1ad143c217178b9d215f71616e238c`。11 项新增测试方法；Shizuku 授权、UMS 声明权限、通知快照均待真机验证，不代表 UMS 数据可读。
+- 2026-12-16：按仓库所有者要求下架三个旧版 Android APK 附件，清理不再保留的参考工程及相关文档链接。保留原始构建与验收记录，未来版本自动构建发布流程不变。
+
+- 2026-12-16：v0.1.2-dev 源码 `7555a3e` 的 [GitHub Actions 49745194185](https://github.com/liu770172149/Watch6Bridge/actions/runs/49745194185) build、publish 均 success；单元测试任务、APK v2 签名、SHA-256 校验通过，日志 BUILD SUCCESSFUL in 3m 18s。历史构建通过，旧版 APK 附件已下架。11 项新增测试方法；Shizuku 授权、UMS 声明权限、通知快照均待真机验证，不代表 UMS 数据可读。
 
 - 2026-12-16：v0.1.2-dev 新增官方 Shizuku API/provider 13.1.5 可选授权、UID 与远程权限检查、UMS Provider 声明诊断、Dhizuku 安装检测、公开通知扩展字段及前台 60 秒快照比较。只检查声明权限，不查询私有 UMS 数据、不执行命令、不绕过访问控制。快照仅比较允许的结构化字段和存在性，不比较原文。11 项新增合成测试，云端和真机结果待确认。
 
 - 2026-12-16：用户提交 v0.1.1-dev 高德导航三张真机截图，ColorOS 流体云依次显示直行 90 米、直行 74 米、右转 42 米；三张截图普通通知发布/更新均为 1、撤销 0、标题 1、正文 1、展开正文 0、进度 1，导航状态变化 0、重复 0、未识别 1。证实本次测试区间普通通知回调未反映流体云变化，现有三字段解析未成功。不能据此断定所有普通通知字段或公开 API 均不可用。尚未验证导航结束撤销。截图未入库。
 
-- 2026-12-16：v0.1.1-dev 源码 `3063d61` 的 [GitHub Actions 49741008128](https://github.com/liu770172149/Watch6Bridge/actions/runs/49741008128) build 和 publish 均 success，日志确认单元测试任务通过、BUILD SUCCESSFUL、v2 APK 签名及 SHA-256 校验。已发布 [android-dev-7.1-3063d61b](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-7.1-3063d61b)，APK 26040927 字节，SHA-256 `987c9b060adf4b59036d454ebba4376e5600da038e3dd2690394449ac1f5afd8`。新增 16 项测试方法，原有 3 项保留；未做新版真机验证。
+- 2026-12-16：v0.1.1-dev 源码 `3063d61` 的 [GitHub Actions 49741008128](https://github.com/liu770172149/Watch6Bridge/actions/runs/49741008128) build 和 publish 均 success，日志确认单元测试任务通过、BUILD SUCCESSFUL、v2 APK 签名及 SHA-256 校验。历史构建通过，旧版 APK 附件已下架。新增 16 项测试方法，原有 3 项保留；未做新版真机验证。
 
 
 - 2026-12-16：新增 v0.1.1-dev 高德结构化解析、内存状态跟踪、卡片预览与合成回归测试。只读取用户选中的高德标准通知，输出有限枚举和距离，不保存原文、不联网。提交时云端结果待确认，真实通知字段值未验证。工作流移除首次发布复用特例，今后只发布本次成功构建。
 
 - 2026-12-16：一加 12 / ColorOS 16 高德导航真机诊断截图：发布/更新 1，撤销 0，标题字段 1，正文字段 1，展开正文 0，进度字段 1；顶部流体云显示直行与 378 米。C02 高德首次真实通知事件接收及字段存在性部分通过。当前版本未读取字段值，不能证明普通通知包含 378 米、方向或有效进度，连续更新、结束撤销及其他来源仍待验证。未上传截图。
 
-- 2026-12-16：用户提交一加 12 / ColorOS 16 真机运行截图，显示 Android 16 / API 36、0.1.0-dev、默认移动网络、通知权限已授权、监听服务已连接，美团/饿了么/高德均可勾选。Android 首页安装启动通过；未显示通知计数，真实事件接收、字段存在性、撤权、后台与局域网均未验证。已发布 [Debug APK](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-5.3-492283cb)，发布任务 49738074076 第三次执行成功。证据为用户截图及 GitHub 构建/发布结果，未上传截图。
+- 2026-12-16：用户提交一加 12 / ColorOS 16 真机运行截图，显示 Android 16 / API 36、0.1.0-dev、默认移动网络、通知权限已授权、监听服务已连接，美团/饿了么/高德均可勾选。Android 首页安装启动通过；未显示通知计数，真实事件接收、字段存在性、撤权、后台与局域网均未验证。历史 APK 附件已下架；发布任务 49738074076 第三次执行成功。证据为用户截图及 GitHub 构建/发布结果，未上传截图。
 
 - 2026-12-16：云端构建 [49737048913](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737048913) 成功，源码 `492283c`。日志确认 `BUILD SUCCESSFUL`、`:app:testDebugUnitTest`、APK v2 签名验证及 APK / 单测报告上传成功。真机未验收。配置 Releases 自动预发布；首次复用该已验证 APK，发布状态以 Actions 和 Releases 页面为准。首次发布 [49737950692](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737950692) 下载及 APK SHA-256 校验通过，但创建 Release 返回 HTTP 403；GitHub API 要求开发分支含未进入默认分支的 workflow 文件时具备 Workflows 写权限。已配置专用仓库 secret `WATCH6BRIDGE_RELEASE_TOKEN` 的发布流程，等待所有者授权后重跑，不修改 main。
 
@@ -34,7 +36,7 @@
 
 - 2026-12-16：用户确认手机为一加 12 / ColorOS 16。新增 `android/`、`watch/` M0 最小源码与 [专项验收](M0_BOOTSTRAP.md)。仅静态工程准备；未执行 Gradle、Hvigor、HDC、ADB 或真机测试。
 
-- Git 提交 `b45e101` 创建计划，`2801a6b` 和 `0a43a4e` 分别收录 FinTune、WatchLink。此前从远端回读的 374 个参考文件与本地内容一致，文本比较允许换行差异。
+- Git 提交 `b45e101` 创建计划，`2801a6b` 收录 FinTune。保留的 FinTune 参考快照供手表工程开发参考。
 - 本机已能使用 Git 和 Python。交接检查时 PATH 未找到 java 和 hdc。现有 adb 来自固件工具目录，开发时请使用 Android SDK 自带版本。
 - 尚未在另一台未加密电脑上编译。未确认用户手表的实际固件、可用 SDK、网络路径或手机系统后台限制。参考作者的设备记录仅作起点。
 
