@@ -5,7 +5,8 @@
  * 或正在播放的歌曲本身（歌曲所在文件夹）。排序状态走 AppStorage 全局共享。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { JellyfinClient, MediaItem } from '../common/JellyfinClient';
+import { MediaItem } from '../common/JellyfinClient';
+import { MusicClient, activeSource } from '../common/MusicClient';
 import { playerModel, PlayerModel, TrackInfo } from '../common/PlayerModel';
 import { AppConfig } from '../common/AppConfig';
 import { NetBinder } from '../common/NetBinder';
@@ -115,8 +116,8 @@ export struct BrowsePage {
     }
   }
 
-  private newClient(): JellyfinClient {
-    const c = new JellyfinClient(this.serverUrl);
+  private newClient(): MusicClient {
+    const c = new MusicClient(this.serverUrl);
     c.setToken(this.accessToken);
     return c;
   }
@@ -137,11 +138,7 @@ export struct BrowsePage {
     this.loading = false;
   }
 
-  private buildTrackUrl(id: string): string {
-    const container: string = encodeURIComponent('mp3,aac|mp3,aac');
-    return `${this.serverUrl}/Audio/${id}/universal?container=${container}` +
-      `&audioCodec=mp3&maxStreamingBitrate=${this.maxBitrate}`;
-  }
+
 
   private savePlayState(tracks: TrackInfo[], index: number): void {
     // path 记录的是"歌曲所在的文件夹 id 链"（含当前文件夹，即本页的 pathIds），
@@ -196,7 +193,7 @@ export struct BrowsePage {
             id: e.id,
             name: e.name,
             artist: e.artistNames,
-            url: this.buildTrackUrl(e.id),
+            url: '',
             durationMs: Math.round(e.runTimeTicks / 10000)
           });
         }

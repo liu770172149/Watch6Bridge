@@ -17,6 +17,7 @@ export struct MenuPanel {
   @Prop sortAsc: boolean;
   @Prop netText: string;
   @StorageProp('maxBitrate') maxBitrate: number = 128000;
+  @StorageProp('musicSource') musicSource: string = 'jellyfin';
   @StorageProp('audioCodec') audioCodec: string = 'mp3';
   @State sortExpanded: boolean = false;
   @State settingsExpanded: boolean = false;
@@ -242,7 +243,7 @@ export struct MenuPanel {
           this.menuRow('退出登录', $r('app.media.logout_icon'), (): void => {
             this.requestLogout();
           })
-          this.menuRow('更换服务器', $r('app.media.server_icon'), (): void => {
+          this.menuRow('切换音源 / 服务器', $r('app.media.server_icon'), (): void => {
             this.requestChangeServer();
           })
           this.menuRow('关闭应用', $r('app.media.logout_icon'), (): void => {
@@ -253,7 +254,7 @@ export struct MenuPanel {
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
           this.codecRow('MP3（兼容最好）', 'mp3')
-          this.codecRow('AAC（同音质更小）', 'aac')
+          if (this.musicSource === 'jellyfin') { this.codecRow('AAC（同音质更小）', 'aac') }
           this.codecRow('原始（不转码）', 'raw')
           this.menuRow('返回', $r('app.media.prev_icon'), (): void => {
             this.codecPick = false;
@@ -275,8 +276,8 @@ export struct MenuPanel {
           this.valueRow('转码格式', this.codecLabel(), true, (): void => {
             this.codecPick = true;
           })
-          this.valueRow('转码码率', this.audioCodec === 'raw' ? '不可用' : this.bitrateLabel(),
-            this.audioCodec !== 'raw', (): void => {
+          this.valueRow('转码码率', this.musicSource === 'audio_station' ? '服务器决定' : (this.audioCodec === 'raw' ? '不可用' : this.bitrateLabel()),
+            this.musicSource === 'jellyfin' && this.audioCodec !== 'raw', (): void => {
               this.bitratePick = true;
             })
           this.menuRow('返回', $r('app.media.prev_icon'), (): void => {

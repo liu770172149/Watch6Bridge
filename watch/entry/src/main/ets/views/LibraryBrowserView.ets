@@ -3,7 +3,8 @@
  * 底部播放条（点入详情/滑切歌）、统一菜单（MenuPanel 共享组件）。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { JellyfinClient, MediaItem } from '../common/JellyfinClient';
+import { MediaItem } from '../common/JellyfinClient';
+import { MusicClient, activeSource } from '../common/MusicClient';
 import { playerModel, PlayerModel, TrackInfo } from '../common/PlayerModel';
 import { NetBinder } from '../common/NetBinder';
 import { AppConfig } from '../common/AppConfig';
@@ -52,7 +53,7 @@ export struct LibraryBrowserView {
     this.rebindNet();
     NetBinder.watch();
     this.restoreSort();
-    this.restorePlayState();
+    if (activeSource() === 'jellyfin') { this.restorePlayState(); }
     const t: number = setTimeout(() => {
       clearTimeout(t);
       this.reqFocus('mainList');
@@ -81,8 +82,8 @@ export struct LibraryBrowserView {
     AppStorage.setOrCreate('overlayOpen', this.menuOpen);
   }
 
-  private newClient(): JellyfinClient {
-    const c = new JellyfinClient(this.serverUrl);
+  private newClient(): MusicClient {
+    const c = new MusicClient(this.serverUrl);
     c.setToken(this.accessToken);
     return c;
   }
@@ -111,15 +112,7 @@ export struct LibraryBrowserView {
     this.loading = false;
   }
 
-  private buildTrackUrl(id: string): string {
-    // Jellyfin 通用转码端点：container 声明可直出的格式（直出优先），audioCodec=mp3 让服务器
-    // 统一转码为 MP3 渐进流（audio/mpeg）。不要加 transcodingProtocol=hls —— 返回的 HLS
-    // master playlist 在鸿蒙媒体引擎上报 5400106 Unsupported Format（实测坑）。
-    // Jellyfin 12 起 api_key 查询参数认证已废弃，认证走 Authorization 头（PlayerModel 起流时携带）
-    const container: string = encodeURIComponent('mp3,aac|mp3,aac');
-    return `${this.serverUrl}/Audio/${id}/universal?container=${container}` +
-      `&audioCodec=mp3&maxStreamingBitrate=${this.maxBitrate}`;
-  }
+
 
 /** 首页条目点击：歌曲=构建队列播放；文件夹=push browse 路由页（进入子文件夹） */
   private openEntry(item: MediaItem): void {
@@ -135,7 +128,7 @@ export struct LibraryBrowserView {
             id: e.id,
             name: e.name,
             artist: e.artistNames,
-            url: this.buildTrackUrl(e.id),
+            url: '',
             durationMs: Math.round(e.runTimeTicks / 10000)
           });
         }
@@ -155,7 +148,9 @@ export struct LibraryBrowserView {
 /** 冷启动恢复播放状态：解析持久化 JSON，恢复播放队列与浏览路径（savedPath 用于首页层级定位） */
   private async restorePlayState(): Promise<void> {
     try {
+      const token: string = this.accessToken;
       const raw: string = await AppConfig.loadPlayState(getContext(this));
+      if (token !== AppStorage.get<string>('accessToken') || activeSource() !== 'jellyfin') { return; }
       if (raw.length === 0) {
         return;
       }

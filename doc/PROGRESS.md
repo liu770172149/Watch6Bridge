@@ -2,6 +2,8 @@
 
 ## 当前音乐工作线（2026-12-16）
 
+- W2/W3：开始 Audio Station 7.0.3 / DSM 7.1.1-42962 双音源业务实现。新增 SynologyProtocol、SynologyClient 与 MusicClient 适配层，接入选择、登录/退出、分页文件夹及歌曲、原始流/MP3、封面、歌词。独立音源配置，内存 SID，切换停止播放，队列不保存请求 URL；不提前接入 Navidrome。常规 OTP 字段已接入，挑战 token、Secure SignIn 及真实 NAS 行为待验证。新增 35 项纯协议断言，实际测试与编译结果另记。
+
 - HAP 首次成功：源码 8abe85f，run [49763835009](https://github.com/liu770172149/Watch6Bridge/actions/runs/49763835009)，官方 Linux CLI 26.0.1.450 下载 SHA-256 校验通过；JDK 21、Node 24.14.1、ohpm 26.0.1.220、Hvigor 6.26.22；CompileArkTS 通过，BUILD SUCCESSFUL in 7 s 804 ms。Artifact [16982166491](https://github.com/liu770172149/Watch6Bridge/actions/runs/49763835009/artifacts/16982166491) 已下载复核；未签名 HAP 505926 bytes，SHA-256 e5e37fd364ce8259d0c06091c37a33af6aab683e6e5687ef786d3a56ab0e3dba，与包内摘要一致；module.json 设备 wearable、包名 io.github.liu770172149.watch6bridge、版本 0.2.0-dev、兼容/目标 API 26。ZIP 校验通过。Artifact 2026-12-23 到期。协议 run 49763835309：37 项断言通过。93 条 ArkTS 警告（异常处理、弃用 API、设备能力与 ACCESS_NOTIFICATION_POLICY 等），工具链 pnpm 安装报告 1 个 high severity vulnerability，具体依赖与影响待核查，不能视为零风险。未签名，未安装/真机播放，Audio Station 业务和 Navidrome 未接入。
 
 - HAP run 49763465914：SDK 校验及 Hvigor 初始化通过；PreBuild 报 00303038（hvigor-config.json5 必须存在 dependencies 字段）。改为空对象，保留官方内置插件。

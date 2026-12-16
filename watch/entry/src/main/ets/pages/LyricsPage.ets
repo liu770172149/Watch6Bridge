@@ -4,7 +4,7 @@
  * 当前行高亮并自动滚动居中，双击歌词行 seek 跳转；表冠滚动歌词（手动 scrollBy 方案）。
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { JellyfinClient } from '../common/JellyfinClient';
+import { MusicClient } from '../common/MusicClient';
 import { playerModel, PlayerModel } from '../common/PlayerModel';
 
 interface LyricLine {
@@ -62,8 +62,8 @@ struct LyricsPage {
     }
   }
 
-  private newClient(): JellyfinClient {
-    const c = new JellyfinClient(this.serverUrl);
+  private newClient(): MusicClient {
+    const c = new MusicClient(this.serverUrl);
     c.setToken(this.accessToken);
     return c;
   }
@@ -75,7 +75,11 @@ struct LyricsPage {
       this.lyricsLoading = true;
       this.lyricLines = [];
       this.lyricPlain = '';
-      const raw: string = await this.newClient().getLyrics(this.player.currentId);
+      const id: string = this.player.currentId;
+      const token: string = this.accessToken;
+      let raw: string = '';
+      try { raw = await this.newClient().getLyrics(id); } catch (error) {}
+      if (this.player.currentId !== id || this.accessToken !== token) { return; }
       this.lyricsLoading = false;
       this.parseLyrics(raw);
       this.curLyricIndex = 0;

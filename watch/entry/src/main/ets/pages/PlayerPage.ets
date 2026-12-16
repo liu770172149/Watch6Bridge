@@ -7,7 +7,8 @@
 import { audio } from '@kit.AudioKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { playerModel, PlayerModel, TrackInfo } from '../common/PlayerModel';
-import { buildAuthHeader } from '../common/JellyfinClient';
+import { MusicClient } from '../common/MusicClient';
+import { StreamRequest } from '../sources/MusicSourceProvider';
 import { http } from '@kit.NetworkKit';
 import { image } from '@kit.ImageKit';
 
@@ -110,12 +111,7 @@ struct PlayerPage {
   }
 
 /** 封面图地址（Jellyfin 专辑图接口）。Jellyfin 12 起 api_key 废弃，改走 http+Authorization 头下载为 PixelMap */
-  private coverUrl(): string {
-    if (this.player.currentId.length === 0) {
-      return '';
-    }
-    return `${this.serverUrl}/Items/${this.player.currentId}/Images/Primary?maxWidth=300&quality=90`;
-  }
+
 
 /** 带认证头下载封面并转为 PixelMap（Image 组件无法携带自定义请求头，Jellyfin 12 起必须头认证）。
    * 切歌时由 uiTicker 触发；失败重试 2 次后显示占位图标 */
@@ -134,9 +130,13 @@ struct PlayerPage {
     const req: http.HttpRequest = http.createHttp();
     let source: image.ImageSource | null = null;
     try {
-      const resp: http.HttpResponse = await req.request(this.coverUrl(), {
+      const client = new MusicClient(this.serverUrl);
+      client.setToken(this.accessToken);
+      const cover: StreamRequest = client.cover(trackId);
+      const resp: http.HttpResponse = await req.request(cover.url, {
         method: http.RequestMethod.GET,
-        header: { 'Authorization': buildAuthHeader(this.accessToken) },
+        header: cover.headers,
+        usingCache: false,
         connectTimeout: 6000,
         readTimeout: 10000,
         expectDataType: http.HttpDataType.ARRAY_BUFFER

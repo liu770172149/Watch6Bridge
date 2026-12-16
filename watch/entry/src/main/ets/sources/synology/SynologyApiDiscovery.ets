@@ -11,6 +11,7 @@ export interface DiscoveredApi {
   path: string;
   minVersion: number;
   maxVersion: number;
+  requestFormat?: string;
 }
 export interface DiscoveryResponse {
   success: boolean;

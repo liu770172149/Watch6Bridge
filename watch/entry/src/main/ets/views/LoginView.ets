@@ -1,9 +1,14 @@
 /** 账密登录页：Jellyfin AuthenticateByName，返回的 access token 自动持久化。 */
-import { JellyfinClient, AuthResult } from '../common/JellyfinClient';
+import { AuthResult } from '../common/JellyfinClient';
+import { MusicClient } from '../common/MusicClient';
 
 @Component
 export struct LoginView {
   serverUrl: string = '';
+  source: string = 'jellyfin';
+  onBack: () => void = () => {};
+  onEdit: () => void = () => {};
+  @State otp: string = '';
   @State username: string = '';
   @State password: string = '';
   @State loggingIn: boolean = false;
@@ -20,21 +25,27 @@ export struct LoginView {
     this.loggingIn = true;
     this.errorMsg = '';
     try {
-      const client = new JellyfinClient(this.serverUrl);
-      const auth: AuthResult = await client.authenticateByName(this.username.trim(), this.password);
+      const client = new MusicClient(this.serverUrl, this.source);
+      const auth: AuthResult = await client.authenticateByName(this.username.trim(), this.password, this.otp.trim());
       this.password = '';
+      this.otp = '';
       this.loggingIn = false;
       this.onDone(auth);
     } catch (error) {
       this.password = '';
+      this.otp = '';
       this.loggingIn = false;
-      this.errorMsg = '登录失败，请检查账密';
+      this.errorMsg = '登录失败，请检查账号、密码及应用权限';
+      if (error instanceof Error && (error.message === 'DSM 需要二次验证，请输入验证码' || error.message === 'DSM 验证码错误')) {
+        this.errorMsg = error.message;
+      }
     }
   }
 
   build() {
-    Column({ space: 10 }) {
-      Text('登录 Jellyfin')
+    Scroll() {
+    Column({ space: 6 }) {
+      Text(this.source === 'audio_station' ? '登录 Audio Station' : '登录 Jellyfin')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
       Text(this.serverUrl)
@@ -53,6 +64,10 @@ export struct LoginView {
           this.password = value;
         })
         .fontSize(14)
+      if (this.source === 'audio_station') {
+        TextInput({ placeholder: 'OTP（如启用）', text: this.otp }).type(InputType.Number)
+          .fontSize(12).onChange((value: string) => { this.otp = value; })
+      }
       if (this.loggingIn) {
         Text('登录中…')
           .fontSize(12)
@@ -69,10 +84,13 @@ export struct LoginView {
         })
         .enabled(!this.loggingIn)
         .width('80%')
+      Button('修改地址').fontSize(12).enabled(!this.loggingIn).onClick(() => { this.onEdit(); })
+      Button('返回音源').fontSize(12).enabled(!this.loggingIn).onClick(() => { this.onBack(); })
     }
     .justifyContent(FlexAlign.Center)
     .padding(12)
     .width('100%')
-    .height('100%')
+    }
+    .height('100%').width('100%')
   }
 }

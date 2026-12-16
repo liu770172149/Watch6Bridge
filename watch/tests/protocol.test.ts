@@ -4,6 +4,8 @@ import { apiUrl, discoveryUrl, readApi, DiscoveredApi } from './sources/synology
 
 import { PlaybackIntent } from './common/PlaybackIntent';
 
+import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest } from './sources/synology/SynologyProtocol';
+
 let passed = 0;
 function equal(actual: unknown, expected: unknown): void {
   if (actual !== expected) throw new Error('Assertion failed');
@@ -62,4 +64,45 @@ intent.stop();
 equal(intent.current(second), false);
 equal(intent.mayPlay(second), false);
 equal(intent.wantsPlayback(), false);
+// Synthetic protocol fixtures only: no live NAS data or credentials.
+const folderApi: DiscoveredApi = { path: 'AudioStation/folder.cgi', minVersion: 1, maxVersion: 3 };
+equal(versionFor(folderApi, 2), 2);
+equal(versionFor(folderApi, 6), 3);
+rejects(() => versionFor(folderApi, 0));
+rejects(() => versionFor({...folderApi, minVersion: 4}, 3));
+equal(encodeParams({ a: 'x&y + z', b: '测试' }), 'a=x%26y%20%2B%20z&b=%E6%B5%8B%E8%AF%95');
+equal(requestParams('SYNO.API.Auth', api, 6, 'login', {account: 'fixture'}).account, 'fixture');
+equal(requestParams('SYNO.API.Auth', {...api, requestFormat: 'JSON'}, 6, 'login', {account: 'fixture'}).account, '"fixture"');
+rejects(() => requestParams('SYNO.API.Auth', api, 6, 'login', {method: 'other'}));
+equal(expiredCode(106), true);
+equal(expiredCode(107), true);
+equal(expiredCode(119), true);
+equal(expiredCode(105), false);
+equal(errorText(403), 'DSM 需要二次验证，请输入验证码');
+equal(mapItem({id:'dir_fixture',title:'Folder',type:'folder'})?.type,'Folder');
+const song = mapItem({id:'music_fixture',title:'Track',type:'file',additional:{song_audio:{duration:123},song_tag:{artist:'Artist'}}});
+equal(song?.type,'Audio');
+equal(song?.runTimeTicks,1230000000);
+equal(song?.artistNames,'Artist');
+equal(mapItem({id:'music_fixture',type:'file',additional:{song_audio:{duration:-1}}})?.runTimeTicks,0);
+equal(mapItem({id:'',type:'file'}),null);
+equal(mapItem({id:'as:songs',type:'file'}),null);
+equal(mapItem({id:'unknown',type:'unsupported'}),null);
+equal(pageTarget('as:folders').offset,0);
+equal(pageTarget(nextPageId('dir:synthetic',100)).parent,'dir:synthetic');
+equal(pageTarget(nextPageId('dir:synthetic',100)).offset,100);
+rejects(() => pageTarget('as:page:-1:dir'));
+const streamApi: DiscoveredApi = {path:'AudioStation/stream.cgi',minVersion:1,maxVersion:2};
+const raw = mediaRequest(base,streamApi,'music_fixture','fixture-session','',false,false);
+equal(raw.url,base+'/webapi/AudioStation/stream.cgi?api=SYNO.AudioStation.Stream&version=2&method=stream&id=music_fixture&_sid=fixture-session');
+equal(raw.offsetMs,0);
+const trans = mediaRequest(base,streamApi,'music_fixture','fixture-session','',true,false);
+equal(trans.url.includes('/stream.cgi/0.mp3?'),true);
+equal(trans.url.includes('method=transcode'),true);
+equal(trans.url.includes('format=mp3'),true);
+equal(trans.url.includes('StartTimeTicks'),false);
+equal(mediaRequest(base,{...streamApi,path:'AudioStation/cover.cgi'},'music_fixture','fixture-session','',false,true).url.includes('method=getsongcover'),true);
+equal(mediaRequest(base,streamApi,'music_fixture','fixture-session','fixture-csrf',false,false).url.includes('SynoToken=fixture-csrf'),true);
+rejects(() => mediaRequest(base,streamApi,'music_fixture','','',false,false));
+rejects(() => mediaRequest(base,{...streamApi,path:'../stream.cgi'},'music_fixture','fixture-session','',false,false));
 console.log('Passed ' + passed + ' protocol/lifecycle assertions');

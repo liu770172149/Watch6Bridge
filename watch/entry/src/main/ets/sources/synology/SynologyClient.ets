@@ -1,0 +1,184 @@
+import { http } from '@kit.NetworkKit';
+import { NetBinder } from '../../common/NetBinder';
+import { AuthResult, SystemInfo, LibraryView, MediaItem } from '../../common/JellyfinClient';
+import { normalizeServer, StreamRequest } from '../MusicSourceProvider';
+import { apiUrl, discoveryUrl, readApi, DiscoveryResponse, DiscoveredApi } from './SynologyApiDiscovery';
+import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, CatalogItem,
+  CatalogPage, pageTarget, nextPageId, mediaRequest, SynoData, SynoResponse, SynoItem } from './SynologyProtocol';
+
+const AUTH: string = 'SYNO.API.Auth';
+const INFO: string = 'SYNO.AudioStation.Info';
+const FOLDER: string = 'SYNO.AudioStation.Folder';
+const SONG: string = 'SYNO.AudioStation.Song';
+const STREAM: string = 'SYNO.AudioStation.Stream';
+const COVER: string = 'SYNO.AudioStation.Cover';
+const LYRICS: string = 'SYNO.AudioStation.Lyrics';
+const PAGE_SIZE: number = 100;
+
+class SynologySession {
+  server: string;
+  sid: string;
+  synoToken: string;
+  discovery: DiscoveryResponse;
+  mp3: boolean = false;
+  constructor(server: string, sid: string, synoToken: string, discovery: DiscoveryResponse) {
+    this.server = server;
+    this.sid = sid;
+    this.synoToken = synoToken;
+    this.discovery = discovery;
+  }
+}
+
+export class SynologyClient {
+  private static session: SynologySession | null = null;
+  private serverUrl: string;
+  private token: string = '';
+  constructor(server: string) { this.serverUrl = normalizeServer(server); }
+  getServerUrl(): string { return this.serverUrl; }
+  setToken(token: string): void { this.token = token; }
+
+  private async send(url: string, method: http.RequestMethod, body?: string): Promise<string> {
+    const req = http.createHttp();
+    try {
+      const res = await req.request(url, {
+        method: method,
+        header: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        extraData: body,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 8000, readTimeout: 20000, usingCache: false
+      });
+      if (res.responseCode < 200 || res.responseCode >= 300) { throw new Error('DSM HTTP 请求失败'); }
+      return res.result as string;
+    } finally { req.destroy(); }
+  }
+  private async discover(): Promise<DiscoveryResponse> {
+    await NetBinder.bindBest(this.serverUrl);
+    const raw = JSON.parse(await this.send(discoveryUrl(this.serverUrl), http.RequestMethod.GET)) as DiscoveryResponse;
+    // Optional cover/lyrics/song APIs are checked only when used.
+    for (const name of [AUTH, INFO, FOLDER, STREAM]) {
+      const api = readApi(raw, name);
+      apiUrl(this.serverUrl, api, versionFor(api, name === AUTH ? 6 : 2));
+    }
+    return raw;
+  }
+  private requireSession(): SynologySession {
+    const session = SynologyClient.session;
+    if (session === null || session.server !== this.serverUrl || session.sid !== this.token || this.token.length === 0) {
+      throw new Error('请重新登录 Audio Station');
+    }
+    return session;
+  }
+  private static signalExpired(session: SynologySession): void {
+    if (SynologyClient.session === session) {
+      SynologyClient.session = null;
+      if (AppStorage.get<string>('musicSource') === 'audio_station' &&
+        AppStorage.get<string>('serverUrl') === session.server &&
+        AppStorage.get<string>('accessToken') === session.sid) {
+        AppStorage.setOrCreate('authExpired', (AppStorage.get<number>('authExpired') ?? 0) + 1);
+      }
+    }
+  }
+  private async call(discovery: DiscoveryResponse, name: string, wanted: number,
+    method: string, extra: Record<string, string>): Promise<SynoResponse> {
+    const api: DiscoveredApi = readApi(discovery, name);
+    const version: number = versionFor(api, wanted);
+    const body: string = encodeParams(requestParams(name, api, version, method, extra));
+    const raw = await this.send(apiUrl(this.serverUrl, api, version), http.RequestMethod.POST, body);
+    return JSON.parse(raw) as SynoResponse;
+  }
+  private async authed(name: string, version: number, method: string, extra: Record<string, string>): Promise<SynoData> {
+    const session = this.requireSession();
+    extra['_sid'] = session.sid;
+    if (session.synoToken.length > 0) { extra['SynoToken'] = session.synoToken; }
+    const r = await this.call(session.discovery, name, version, method, extra);
+    if (!r.success) {
+      const code: number = r.error?.code ?? 0;
+      if (expiredCode(code)) { SynologyClient.signalExpired(session); }
+      throw new Error(errorText(code));
+    }
+    if (SynologyClient.session !== session) { throw new Error('会话已更换'); }
+    return r.data ?? {};
+  }
+  async getSystemInfo(): Promise<SystemInfo> {
+    await this.discover();
+    return { serverName: 'Audio Station', version: '' };
+  }
+  async authenticateByName(username: string, password: string, otp: string = ''): Promise<AuthResult> {
+    const d = await this.discover();
+    const params: Record<string, string> = { account: username, passwd: password,
+      session: 'AudioStation', format: 'sid', enable_syno_token: 'yes' };
+    if (otp.length > 0) { params['otp_code'] = otp; }
+    const r = await this.call(d, AUTH, 6, 'login', params);
+    const sid: string = r.data?.sid ?? '';
+    if (!r.success || sid.length === 0) { throw new Error(errorText(r.error?.code ?? 0)); }
+    const session = new SynologySession(this.serverUrl, sid, r.data?.synotoken ?? '', d);
+    SynologyClient.session = session;
+    this.token = sid;
+    try {
+      const info = await this.authed(INFO, 6, 'getinfo', {});
+      session.mp3 = (info.transcode_capability ?? []).indexOf('mp3') >= 0;
+    } catch (error) {
+      await this.logout();
+      throw new Error('无法访问 Audio Station，请检查应用权限');
+    }
+    return { accessToken: sid, userId: '', userName: username };
+  }
+  async logout(): Promise<void> {
+    const session = SynologyClient.session;
+    if (session === null || session.server !== this.serverUrl || session.sid !== this.token) { return; }
+    SynologyClient.session = null;
+    this.token = '';
+    const params: Record<string, string> = { session: 'AudioStation', _sid: session.sid };
+    if (session.synoToken.length > 0) { params['SynoToken'] = session.synoToken; }
+    try { await this.call(session.discovery, AUTH, 6, 'logout', params); } catch (error) {}
+  }
+  async verifyToken(_userId: string): Promise<boolean> {
+    await this.authed(INFO, 6, 'getinfo', {});
+    return true;
+  }
+  async getUserViews(_userId: string): Promise<LibraryView[]> {
+    const session = this.requireSession();
+    const out: LibraryView[] = [{ id: 'as:folders', name: '文件夹', collectionType: 'music' }];
+    if (session.discovery.data?.[SONG] !== undefined) {
+      out.push({ id: 'as:songs', name: '全部歌曲', collectionType: 'music' });
+    }
+    return out;
+  }
+  async getItems(_userId: string, parentId: string, sortBy: string, ascending: boolean): Promise<MediaItem[]> {
+    const page: CatalogPage = pageTarget(parentId);
+    const songs: boolean = page.parent === 'as:songs';
+    const extra: Record<string, string> = { library: 'all', additional: 'song_tag,song_audio',
+      offset: String(page.offset), limit: String(PAGE_SIZE), sort_by: songs && sortBy === 'AlbumArtist' ? 'artist' : 'title',
+      sort_direction: ascending ? 'ASC' : 'DESC' };
+    if (!songs && page.parent !== 'as:folders') { extra['id'] = page.parent; }
+    const data = await this.authed(songs ? SONG : FOLDER, songs ? 3 : 2, 'list', extra);
+    const rows: SynoItem[] = (songs ? data.songs : data.items) ?? [];
+    const out: MediaItem[] = [];
+    for (const row of rows) {
+      const item: CatalogItem | null = mapItem(row);
+      if (item !== null) {
+        out.push({ id: item.id, name: item.name, type: item.type, artistNames: item.artistNames,
+          runTimeTicks: item.runTimeTicks });
+      }
+    }
+    const next: number = page.offset + rows.length;
+    if (rows.length > 0 && next < (data.total ?? next)) {
+      out.push({ id: nextPageId(page.parent, next), name: '下一页', type: 'Folder', artistNames: '', runTimeTicks: 0 });
+    }
+    return out;
+  }
+  stream(id: string, codec: string): StreamRequest {
+    const s = this.requireSession();
+    const mp3: boolean = codec === 'mp3';
+    if (mp3 && !s.mp3) { throw new Error('服务器未报告 MP3 转码能力，请选择原始音频'); }
+    return mediaRequest(s.server, readApi(s.discovery, STREAM), id, s.sid, s.synoToken, mp3, false);
+  }
+  cover(id: string): StreamRequest {
+    const s = this.requireSession();
+    return mediaRequest(s.server, readApi(s.discovery, COVER), id, s.sid, s.synoToken, false, true);
+  }
+  async getLyrics(id: string): Promise<string> {
+    try { return (await this.authed(LYRICS, 2, 'getlyrics', { id: id })).lyrics ?? ''; }
+    catch (error) { return ''; }
+  }
+}

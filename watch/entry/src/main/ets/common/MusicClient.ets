@@ -1,0 +1,67 @@
+import { JellyfinClient, AuthResult, SystemInfo, LibraryView, MediaItem, buildAuthHeader } from './JellyfinClient';
+import { SynologyClient } from '../sources/synology/SynologyClient';
+import { StreamRequest, StreamOptions } from '../sources/MusicSourceProvider';
+import { JellyfinStreamProvider } from '../sources/jellyfin/JellyfinStreamProvider';
+
+export function activeSource(): string {
+  return AppStorage.get<string>('musicSource') === 'audio_station' ? 'audio_station' : 'jellyfin';
+}
+export function sourceLabel(): string {
+  return activeSource() === 'audio_station' ? 'Audio Station' : 'Jellyfin';
+}
+
+/** A source is captured when the client is created; never switch a live request to another NAS. */
+export class MusicClient {
+  private jellyfin: JellyfinClient;
+  private synology: SynologyClient;
+  private source: string;
+  private token: string = '';
+  constructor(server: string, source: string = activeSource()) {
+    this.source = source;
+    this.jellyfin = new JellyfinClient(server);
+    this.synology = new SynologyClient(server);
+  }
+  setToken(token: string): void {
+    this.token = token;
+    if (this.source === 'audio_station') { this.synology.setToken(token); }
+    else { this.jellyfin.setToken(token); }
+  }
+  getServerUrl(): string { return this.jellyfin.getServerUrl(); }
+  async getSystemInfo(): Promise<SystemInfo> {
+    if (this.source === 'audio_station') { return this.synology.getSystemInfo(); }
+    return this.jellyfin.getSystemInfo();
+  }
+  async authenticateByName(username: string, password: string, otp: string = ''): Promise<AuthResult> {
+    if (this.source === 'audio_station') { return this.synology.authenticateByName(username, password, otp); }
+    return this.jellyfin.authenticateByName(username, password);
+  }
+  async logout(): Promise<void> {
+    if (this.source === 'audio_station') { await this.synology.logout(); }
+    this.token = '';
+  }
+  async verifyToken(userId: string): Promise<boolean> {
+    if (this.source === 'audio_station') { return this.synology.verifyToken(userId); }
+    return this.jellyfin.verifyToken(userId);
+  }
+  async getUserViews(userId: string): Promise<LibraryView[]> {
+    if (this.source === 'audio_station') { return this.synology.getUserViews(userId); }
+    return this.jellyfin.getUserViews(userId);
+  }
+  async getItems(userId: string, parentId: string, sortBy: string, sortAsc: boolean): Promise<MediaItem[]> {
+    if (this.source === 'audio_station') { return this.synology.getItems(userId, parentId, sortBy, sortAsc); }
+    return this.jellyfin.getItems(userId, parentId, sortBy, sortAsc);
+  }
+  async getLyrics(id: string): Promise<string> {
+    if (this.source === 'audio_station') { return this.synology.getLyrics(id); }
+    return this.jellyfin.getLyrics(id);
+  }
+  stream(options: StreamOptions): StreamRequest {
+    if (this.source === 'audio_station') { return this.synology.stream(options.trackId, options.codec); }
+    return new JellyfinStreamProvider().stream(options, buildAuthHeader(this.token));
+  }
+  cover(id: string): StreamRequest {
+    if (this.source === 'audio_station') { return this.synology.cover(id); }
+    return { url: this.getServerUrl() + '/Items/' + encodeURIComponent(id) + '/Images/Primary?maxWidth=300&quality=90',
+      headers: { 'Authorization': buildAuthHeader(this.token) }, offsetMs: 0 };
+  }
+}

@@ -1,8 +1,12 @@
 /** 服务器配置页：地址输入 + 连通性测试（System/Info/Public）后保存。 */
-import { JellyfinClient } from '../common/JellyfinClient';
+import { MusicClient } from '../common/MusicClient';
 
 @Component
 export struct ServerConfigView {
+  source: string = 'jellyfin';
+  initialUrl: string = '';
+  onBack: () => void = () => {};
+  aboutToAppear(): void { this.serverUrl = this.initialUrl; }
   @State serverUrl: string = '';
   @State testing: boolean = false;
   @State errorMsg: string = '';
@@ -19,7 +23,7 @@ export struct ServerConfigView {
     this.testing = true;
     this.errorMsg = '';
     try {
-      const client = new JellyfinClient(trimmed);
+      const client = new MusicClient(trimmed, this.source);
       await client.getSystemInfo();
       this.testing = false;
       this.onDone(client.getServerUrl());
@@ -31,10 +35,10 @@ export struct ServerConfigView {
 
   build() {
     Column({ space: 10 }) {
-      Text('连接 Jellyfin 服务器')
+      Text(this.source === 'audio_station' ? '连接 Audio Station' : '连接 Jellyfin')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
-      TextInput({ placeholder: 'https://music.example.com', text: this.serverUrl })
+      TextInput({ placeholder: this.source === 'audio_station' ? 'https://nas.example.com:5001' : 'https://music.example.com', text: this.serverUrl })
         .onChange((value: string) => {
           this.serverUrl = value;
         })
@@ -55,6 +59,7 @@ export struct ServerConfigView {
         })
         .enabled(!this.testing)
         .width('80%')
+      Button('返回音源').fontSize(12).enabled(!this.testing).onClick(() => { this.onBack(); })
     }
     .justifyContent(FlexAlign.Center)
     .padding(12)

@@ -1,0 +1,113 @@
+import { apiUrl, DiscoveredApi } from './SynologyApiDiscovery';
+import { StreamRequest } from '../MusicSourceProvider';
+
+export interface SynoTag { artist?: string; album_artist?: string; }
+export interface SynoAudio { duration?: number; }
+export interface SynoAdditional { song_tag?: SynoTag; song_audio?: SynoAudio; }
+export interface SynoItem {
+  id?: string;
+  title?: string;
+  type?: string;
+  additional?: SynoAdditional;
+}
+export interface CatalogItem {
+  id: string;
+  name: string;
+  type: string;
+  artistNames: string;
+  runTimeTicks: number;
+}
+export interface CatalogPage {
+  parent: string;
+  offset: number;
+}
+export interface SynoError { code?: number; }
+export interface SynoData {
+  sid?: string;
+  synotoken?: string;
+  version_string?: string;
+  transcode_capability?: string[];
+  items?: SynoItem[];
+  songs?: SynoItem[];
+  total?: number;
+  offset?: number;
+  lyrics?: string;
+}
+export interface SynoResponse {
+  success: boolean;
+  data?: SynoData;
+  error?: SynoError;
+}
+
+export function versionFor(api: DiscoveredApi, wanted: number): number {
+  if (!Number.isInteger(api.minVersion) || !Number.isInteger(api.maxVersion) ||
+      api.minVersion < 1 || api.maxVersion < api.minVersion || wanted < api.minVersion) {
+    throw new Error('DSM API version unsupported');
+  }
+  return Math.min(wanted, api.maxVersion);
+}
+export function encodeParams(params: Record<string, string>): string {
+  const out: string[] = [];
+  for (const key of Object.keys(params)) {
+    out.push(encodeURIComponent(key) + '=' + encodeURIComponent(params[key]));
+  }
+  return out.join('&');
+}
+export function requestParams(name: string, api: DiscoveredApi, version: number, method: string,
+  extra: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = { api: name, version: String(version), method: method };
+  for (const key of Object.keys(extra)) {
+    if (key === 'api' || key === 'version' || key === 'method') { throw new Error('Reserved DSM parameter'); }
+    out[key] = api.requestFormat === 'JSON' && key !== '_sid' && key !== 'SynoToken' ?
+      JSON.stringify(extra[key]) : extra[key];
+  }
+  return out;
+}
+export function expiredCode(code: number): boolean {
+  return code === 106 || code === 107 || code === 119;
+}
+export function errorText(code: number): string {
+  if (code === 403) { return 'DSM 需要二次验证，请输入验证码'; }
+  if (code === 404) { return 'DSM 验证码错误'; }
+  if (code === 400) { return 'DSM 用户名或密码错误'; }
+  if (code === 401 || code === 402 || code === 105) { return 'DSM 账号或应用权限不足'; }
+  if (expiredCode(code)) { return 'DSM 会话失效，请重新登录'; }
+  return 'DSM 请求失败（' + code + '）';
+}
+export function mapItem(item: SynoItem): CatalogItem | null {
+  const id: string = item.id ?? '';
+  if (id.length === 0 || id.startsWith('as:') || (item.type !== 'folder' && item.type !== 'file')) {
+    return null;
+  }
+  const seconds: number = item.additional?.song_audio?.duration ?? 0;
+  return { id: id, name: item.title ?? id, type: item.type === 'folder' ? 'Folder' : 'Audio',
+    artistNames: item.additional?.song_tag?.artist ?? item.additional?.song_tag?.album_artist ?? '',
+    runTimeTicks: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 10000000) : 0 };
+}
+export function pageTarget(id: string): CatalogPage {
+  if (!id.startsWith('as:page:')) { return { parent: id, offset: 0 }; }
+  const start: number = 'as:page:'.length;
+  const sep: number = id.indexOf(':', start);
+  if (sep < 0) { throw new Error('Invalid catalog page'); }
+  const offset: number = Number(id.slice(start, sep));
+  if (!Number.isSafeInteger(offset) || offset < 1) { throw new Error('Invalid catalog offset'); }
+  return { parent: decodeURIComponent(id.slice(sep + 1)), offset: offset };
+}
+export function nextPageId(parent: string, offset: number): string {
+  return 'as:page:' + offset + ':' + encodeURIComponent(parent);
+}
+export function mediaRequest(server: string, api: DiscoveredApi, id: string, sid: string,
+  synoToken: string, mp3: boolean, cover: boolean): StreamRequest {
+  if (id.length === 0 || sid.length === 0) { throw new Error('Missing Audio Station session'); }
+  const version: number = versionFor(api, cover ? 1 : 2);
+  const name: string = cover ? 'SYNO.AudioStation.Cover' : 'SYNO.AudioStation.Stream';
+  const method: string = cover ? 'getsongcover' : (mp3 ? 'transcode' : 'stream');
+  const extra: Record<string, string> = { id: id, _sid: sid };
+  if (cover) { extra['library'] = 'all'; }
+  if (mp3 && !cover) { extra['format'] = 'mp3'; }
+  if (synoToken.length > 0) { extra['SynoToken'] = synoToken; }
+  let url: string = apiUrl(server, api, version);
+  if (mp3 && !cover) { url += '/0.mp3'; }
+  return { url: url + '?' + encodeParams(requestParams(name, api, version, method, extra)),
+    headers: {}, offsetMs: 0 };
+}

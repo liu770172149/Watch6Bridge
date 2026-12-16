@@ -13,9 +13,8 @@ import { SessionService } from './SessionService';
 import { PlaybackIntent } from './PlaybackIntent';
 import { NetBinder } from './NetBinder';
 import { AppConfig } from './AppConfig';
-import { buildAuthHeader } from './JellyfinClient';
-import { MusicSourceProvider, StreamRequest } from '../sources/MusicSourceProvider';
-import { JellyfinStreamProvider } from '../sources/jellyfin/JellyfinStreamProvider';
+import { MusicClient, activeSource } from './MusicClient';
+import { StreamRequest } from '../sources/MusicSourceProvider';
 
 const TAG: string = 'Watch6Bridge';
 
@@ -47,7 +46,6 @@ export class PlayerModel {
   queue: TrackInfo[] = [];
   index: number = -1;
   private avPlayer: media.AVPlayer | null = null;
-  private source: MusicSourceProvider = new JellyfinStreamProvider();
   private ticker: number = -1;
   private chain: Promise<void> = Promise.resolve();
   private retryCount: number = 0;
@@ -102,20 +100,24 @@ export class PlayerModel {
     const t0: TrackInfo = tracks[index];
     const token: string = AppStorage.get<string>('accessToken') ?? '';
     if (token.length === 0) { this.errorMsg = '请先登录'; return; }
-    const req: StreamRequest = this.source.stream({
-      serverUrl: AppStorage.get<string>('serverUrl') ?? '',
+    const server: string = AppStorage.get<string>('serverUrl') ?? '';
+    const source: string = activeSource();
+    const client = new MusicClient(server, source);
+    client.setToken(token);
+    const req: StreamRequest = client.stream({
+      serverUrl: server,
       trackId: t0.id,
       bitrate: AppStorage.get<number>('maxBitrate') ?? 128000,
       codec: AppStorage.get<string>('audioCodec') ?? 'mp3',
       resumeMs: resumeFrom,
       serverOffset: this.resumeViaTicks
-    }, buildAuthHeader(token));
+    });
     const startTicks: number = req.offsetMs * 10000;
     this.resumeViaTicks = false;
     this.timeOffset = req.offsetMs;
     // 起流前确保已绑定到最优网络（Wi-Fi 优先），避免恢复播放/冷启动路径从未绑网而走蓝牙代理；
     // 传流地址用于判断服务器是否在内网——公网服务器会跳过"带感叹号"的不可用 Wi-Fi
-    await NetBinder.bindBest(req.url);
+    await NetBinder.bindBest(server);
     if (!this.intent.mayPlay(epoch)) { return; }
     await this.releasePlayer();
     if (!this.intent.mayPlay(epoch)) { return; }
@@ -139,7 +141,7 @@ export class PlayerModel {
       SessionService.stop();
       if (!this.intent.wantsPlayback()) { return; }
       // token 失效（服务端 401）：重试无意义，提示重新登录并通知首页跳登录页
-      if (error.message.indexOf('401') >= 0) {
+      if (error.message.indexOf('401') >= 0 || (source === 'audio_station' && error.message.indexOf('403') >= 0)) {
         this.retryCount = 0;
         this.errorMsg = '登录已失效，请重新登录';
         const n: number = AppStorage.get<number>('authExpired') ?? 0;
@@ -256,9 +258,12 @@ export class PlayerModel {
           this.queue.length > 0 && this.index >= 0) {
           // seek 未落位：改用 StartTimeTicks 重建流，让服务端从断点起转码
           hilog.warn(0x0001, TAG, 'seek missed, restart via StartTimeTicks from %{public}d', target);
-          this.resumeViaTicks = true;
-          this.requestPlay(this.queue, this.index, target);
-          return;
+          if (source === 'jellyfin') {
+            this.resumeViaTicks = true;
+            this.requestPlay(this.queue, this.index, target);
+            return;
+          }
+          this.errorMsg = '此音频流不支持断点跳转，将从实际位置播放';
         }
         p.play();
       }
@@ -381,7 +386,10 @@ export class PlayerModel {
     if (ctx === null || this.queue.length === 0 || this.index < 0) {
       return;
     }
+    const source: string = activeSource();
+    const token: string = AppStorage.get<string>('accessToken') ?? '';
     AppConfig.loadPlayState(ctx).then((raw: string): void => {
+      if (source !== activeSource() || token !== AppStorage.get<string>('accessToken') || token.length === 0) { return; }
       let path: string[] = [];
       if (raw.length > 0) {
         try {
