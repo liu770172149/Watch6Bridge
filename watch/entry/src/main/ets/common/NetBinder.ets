@@ -1,10 +1,4 @@
-/**
- * 网络绑定工具：解决"手表蓝牙连手机时流量走蓝牙代理（极慢）"的问题。
- * 通过 connection.setAppNet 把应用流量绑定到指定网络：Wi-Fi 优先、蜂窝兜底、蓝牙次之；
- * 无可用网络时回退系统默认网络。并监听 netAvailable/netLost 自动重绑，
- * 断网时暂停播放、恢复后自动续播（回调挂到 PlayerModel）。
- */
-
+/** Prefer a suitable direct route; hand phone sharing back to HarmonyOS instead of pinning Bluetooth. */
 import { connection } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -13,11 +7,13 @@ const TAG: string = 'FinTune';
 
 export class NetBinder {
   private static bound: string = '未绑定';
-  private static watching: boolean = false;
-  private static watcher: connection.NetConnection | null = null;
+  private static watchers: connection.NetConnection[] = [];
   private static lastServer: string = '';
   private static lastCellular: connection.NetHandle | null = null;
   private static boundId: number = -1;
+  private static pinned: boolean = false;
+  private static lostId: number = -1;
+  private static binding: Promise<void> = Promise.resolve();
   static onLost: () => void = () => {
   };
   static onAvailable: () => void = () => {
@@ -27,133 +23,169 @@ export class NetBinder {
     return NetBinder.bound;
   }
 
-/** 监听全局网络变化：网络可用/丢失时自动重新绑定，保证流量始终走在最优网络上 */
   static watch(): void {
-    if (NetBinder.watching) {
-      return;
-    }
-    NetBinder.watching = true;
+    if (NetBinder.watchers.length > 0) { return; }
     try {
-      const conn: connection.NetConnection = connection.createNetConnection();
-      conn.on('netAvailable', (): void => {
-        NetBinder.bindBest().then((): void => {
-          if (NetBinder.watcher === conn && NetBinder.boundId >= 0) { NetBinder.onAvailable(); }
-        });
-      });
-      conn.on('netLost', (net: connection.NetHandle): void => {
-        if (NetBinder.watcher !== conn) { return; }
-        if (NetBinder.boundId !== -1 && net.netId !== NetBinder.boundId) { return; }
-        NetBinder.boundId = -1;
-        NetBinder.onLost();
-        NetBinder.bindBest().then((): void => {
-          if (NetBinder.watcher === conn && NetBinder.boundId >= 0 && NetBinder.boundId !== net.netId) { NetBinder.onAvailable(); }
-        });
-      });
-      NetBinder.watcher = conn;
-      conn.register((error: BusinessError): void => {
-        if (error && NetBinder.watcher === conn) {
-          NetBinder.watching = false;
-          NetBinder.watcher = null;
-          hilog.warn(0x0001, TAG, 'network registration failed');
-        }
-      });
+      NetBinder.subscribe(connection.createNetConnection());
     } catch (error) {
-      NetBinder.watching = false;
-      NetBinder.watcher = null;
-      hilog.warn(0x0001, TAG, 'watch failed');
+      hilog.warn(0x0001, TAG, 'default network watch failed code=%{public}d', (error as BusinessError).code ?? 0);
+    }
+    // A default-only watcher can miss our explicitly pinned Wi-Fi when BT is the OS default.
+    try {
+      const direct: connection.NetSpecifier = {
+        netCapabilities: {
+          bearerTypes: [connection.NetBearType.BEARER_WIFI, connection.NetBearType.BEARER_CELLULAR]
+        }
+      };
+      NetBinder.subscribe(connection.createNetConnection(direct));
+    } catch (error) {
+      hilog.warn(0x0001, TAG, 'direct network watch failed code=%{public}d', (error as BusinessError).code ?? 0);
     }
   }
 
-/** 核心绑定逻辑：遍历所有网络按 bearer 类型 + 连通性验证选网。
- * 除 bearer 外还检查 NET_CAPABILITY_VALIDATED：Wi-Fi 显示"已连接但带感叹号"（无出口）时
- * bearer 仍是 Wi-Fi，但实际不通——公网服务器场景必须跳过它，改走已验证的蜂窝。
- * 选网优先级（公网服务器）：已验证 Wi-Fi > 已验证蜂窝 > 未验证 Wi-Fi > 未验证蜂窝 > 蓝牙 > 默认网；
- * 局域网服务器：任何 Wi-Fi > 蜂窝 > 蓝牙 > 默认网（蜂窝本来就到不了局域网，Wi-Fi 即使无出口也可能是内网）。
- * serverUrl 传流地址或服务器地址均可，用于判断服务器是否在局域网。
- * 每次绑定结果写日志（net bearers / bound to），便于真机排查 */
+  private static activeWatcher(conn: connection.NetConnection): boolean {
+    return NetBinder.watchers.indexOf(conn) >= 0;
+  }
+
+  private static signalAvailable(conn: connection.NetConnection): void {
+    if (NetBinder.activeWatcher(conn) && NetBinder.boundId > 0 &&
+      NetBinder.boundId !== NetBinder.lostId) { NetBinder.onAvailable(); }
+  }
+
+  private static subscribe(conn: connection.NetConnection): void {
+    conn.on('netAvailable', (net: connection.NetHandle): void => {
+      if (!NetBinder.activeWatcher(conn)) { return; }
+      if (NetBinder.lostId === net.netId) { NetBinder.lostId = -1; }
+      NetBinder.bindBest().then((): void => { NetBinder.signalAvailable(conn); });
+    });
+    conn.on('netCapabilitiesChange', (_info: connection.NetCapabilityInfo): void => {
+      if (!NetBinder.activeWatcher(conn) || NetBinder.boundId > 0) { return; }
+      NetBinder.bindBest().then((): void => { NetBinder.signalAvailable(conn); });
+    });
+    conn.on('netLost', (net: connection.NetHandle): void => {
+      if (!NetBinder.activeWatcher(conn) || net.netId !== NetBinder.boundId) { return; }
+      NetBinder.lostId = net.netId;
+      NetBinder.boundId = -1;
+      NetBinder.onLost();
+      NetBinder.enqueue(async (): Promise<void> => {
+        if (!NetBinder.activeWatcher(conn)) { return; }
+        // Binding to a returned default handle is still a pin; explicitly release the old one first.
+        await NetBinder.useSystemRoute(true);
+        if (NetBinder.boundId <= 0) { await NetBinder.selectBest(); }
+      }).then((): void => { NetBinder.signalAvailable(conn); });
+    });
+    NetBinder.watchers.push(conn);
+    try {
+      conn.register((error: BusinessError): void => {
+        if (error) {
+          NetBinder.watchers = NetBinder.watchers.filter((watcher: connection.NetConnection): boolean => watcher !== conn);
+          hilog.warn(0x0001, TAG, 'network registration failed code=%{public}d', error.code);
+        }
+      });
+    } catch (error) {
+      NetBinder.watchers = NetBinder.watchers.filter((watcher: connection.NetConnection): boolean => watcher !== conn);
+      throw error;
+    }
+  }
+
   static unwatch(): void {
-    const conn = NetBinder.watcher;
-    NetBinder.watcher = null;
-    NetBinder.watching = false;
-    if (conn !== null) {
+    const watchers = NetBinder.watchers;
+    NetBinder.watchers = [];
+    for (const conn of watchers) {
       try { conn.unregister((_error: BusinessError): void => {}); } catch (error) {}
     }
   }
 
-  static async bindBest(serverUrl?: string): Promise<void> {
-    try {
-      if (serverUrl !== undefined) { NetBinder.lastServer = serverUrl; }
-      const needInternet: boolean = !NetBinder.isLanHost(NetBinder.lastServer);
-      const nets: connection.NetHandle[] = await connection.getAllNets();
-      let wifiOk: connection.NetHandle | null = null;
-      let wifiBad: connection.NetHandle | null = null;
-      let cellOk: connection.NetHandle | null = null;
-      let cellBad: connection.NetHandle | null = null;
-      let bluetooth: connection.NetHandle | null = null;
-      for (const n of nets) {
-        const caps: connection.NetCapabilities = await connection.getNetCapabilities(n);
-        const validated: boolean = caps.networkCap !== undefined &&
-          caps.networkCap.indexOf(connection.NetCap.NET_CAPABILITY_VALIDATED) >= 0;
-        let desc: string = validated ? 'ok,' : 'no-internet,';
-        for (const t of caps.bearerTypes) {
-          desc = `${desc}${t},`;
-          if (t === connection.NetBearType.BEARER_WIFI) {
-            if (validated && wifiOk === null) {
-              wifiOk = n;
-            }
-            if (!validated && wifiBad === null) {
-              wifiBad = n;
-            }
-          }
-          if (t === connection.NetBearType.BEARER_CELLULAR) {
-            if (validated && cellOk === null) {
-              cellOk = n;
-            }
-            if (!validated && cellBad === null) {
-              cellBad = n;
-            }
-          }
-          if (t === connection.NetBearType.BEARER_BLUETOOTH && bluetooth === null) {
-            bluetooth = n;
-          }
-        }
-        hilog.info(0x0001, TAG, 'net bearers: %{public}s', desc);
-      }
-      NetBinder.lastCellular = cellOk !== null ? cellOk : cellBad;
-      let target: connection.NetHandle | null = null;
-      let label: string = '';
-      if (needInternet) {
-        target = wifiOk !== null ? wifiOk : (cellOk !== null ? cellOk :
-          (wifiBad !== null ? wifiBad : (cellBad !== null ? cellBad : bluetooth)));
-        label = wifiOk !== null ? 'Wi-Fi' : (cellOk !== null ? '蜂窝' :
-          (wifiBad !== null ? 'Wi-Fi(未验证)' : (cellBad !== null ? '蜂窝(未验证)' : '蓝牙')));
-      } else {
-        target = wifiOk !== null ? wifiOk : (wifiBad !== null ? wifiBad :
-          (cellOk !== null ? cellOk : (cellBad !== null ? cellBad : bluetooth)));
-        label = (wifiOk !== null || wifiBad !== null) ? 'Wi-Fi' : (cellOk !== null ? '蜂窝' : '蓝牙');
-      }
-      if (target === null) {
-        try {
-          const def: connection.NetHandle = await connection.getDefaultNet();
-          if (def !== undefined) {
-            await connection.setAppNet(def);
-            NetBinder.boundId = def.netId;
-          }
-          NetBinder.bound = '默认';
-        } catch (error) {
-          NetBinder.boundId = -1;
-          NetBinder.bound = '无网络';
-        }
-        return;
-      }
-      await connection.setAppNet(target);
-      NetBinder.boundId = target.netId;
-      NetBinder.bound = label;
-      hilog.info(0x0001, TAG, 'bound to %{public}s', NetBinder.bound);
-    } catch (error) {
+  private static enqueue(work: () => Promise<void>): Promise<void> {
+    NetBinder.binding = NetBinder.binding.then(work).catch((error: BusinessError): void => {
       NetBinder.boundId = -1;
-      hilog.warn(0x0001, TAG, 'bindBest failed');
+      NetBinder.bound = '无网络';
+      hilog.warn(0x0001, TAG, 'route selection failed code=%{public}d', error.code ?? 0);
+    });
+    return NetBinder.binding;
+  }
+
+  static bindBest(serverUrl?: string): Promise<void> {
+    return NetBinder.enqueue(async (): Promise<void> => {
+      if (serverUrl !== undefined) { NetBinder.lastServer = serverUrl; }
+      await NetBinder.selectBest();
+    });
+  }
+
+  private static async useSystemRoute(force: boolean = false): Promise<void> {
+    NetBinder.boundId = -1;
+    NetBinder.bound = '无网络';
+    if (force || NetBinder.pinned) {
+      // Use the SDK's NetHandle (it is not just a structural { netId } object).
+      const handle: connection.NetHandle = await connection.getDefaultNet();
+      handle.netId = 0;
+      await connection.setAppNet(handle);
+      NetBinder.pinned = false;
+      hilog.info(0x0001, TAG, 'explicit network binding cleared');
     }
+    const route: connection.NetHandle = await connection.getDefaultNet();
+    if (route !== undefined && route.netId > 0 && route.netId !== NetBinder.lostId) {
+      const caps = await connection.getNetCapabilities(route);
+      const bluetooth = caps.bearerTypes.indexOf(connection.NetBearType.BEARER_BLUETOOTH) >= 0;
+      const wifi = caps.bearerTypes.indexOf(connection.NetBearType.BEARER_WIFI) >= 0;
+      const valid = (caps.networkCap ?? []).indexOf(connection.NetCap.NET_CAPABILITY_VALIDATED) >= 0;
+      // An unvalidated default Wi-Fi is not proof of recovery for Internet sources.
+      if (wifi && !bluetooth && !valid && !NetBinder.isLanHost(NetBinder.lastServer)) { return; }
+      NetBinder.boundId = route.netId;
+      NetBinder.bound = bluetooth ? '系统默认（蓝牙）' : '系统默认';
+      hilog.info(0x0001, TAG, 'system route bearers=%{public}s', caps.bearerTypes.join(','));
+    }
+  }
+
+  private static async pin(net: connection.NetHandle, label: string): Promise<void> {
+    if (net.netId <= 0 || net.netId === NetBinder.lostId) {
+      await NetBinder.useSystemRoute();
+      return;
+    }
+    try {
+      if (!NetBinder.pinned || NetBinder.boundId !== net.netId) { await connection.setAppNet(net); }
+    } catch (error) {
+      const code: number = (error as BusinessError).code ?? 0;
+      hilog.warn(0x0001, TAG, 'direct binding failed code=%{public}d', code);
+      await NetBinder.useSystemRoute(true);
+      return;
+    }
+    NetBinder.pinned = true;
+    NetBinder.boundId = net.netId;
+    NetBinder.bound = label;
+    hilog.info(0x0001, TAG, 'bound to %{public}s', label);
+  }
+
+  private static async selectBest(): Promise<void> {
+    const lan: boolean = NetBinder.isLanHost(NetBinder.lastServer);
+    let wifiOk: connection.NetHandle | null = null;
+    let wifiOther: connection.NetHandle | null = null;
+    let cellOk: connection.NetHandle | null = null;
+    try {
+      for (const net of await connection.getAllNets()) {
+        if (net.netId <= 0 || net.netId === NetBinder.lostId) { continue; }
+        try {
+          const caps = await connection.getNetCapabilities(net);
+          const valid = (caps.networkCap ?? []).indexOf(connection.NetCap.NET_CAPABILITY_VALIDATED) >= 0;
+          if (caps.bearerTypes.indexOf(connection.NetBearType.BEARER_WIFI) >= 0) {
+            if (valid && wifiOk === null) { wifiOk = net; }
+            if (!valid && wifiOther === null) { wifiOther = net; }
+          }
+          if (caps.bearerTypes.indexOf(connection.NetBearType.BEARER_CELLULAR) >= 0) {
+            if (valid && cellOk === null) { cellOk = net; }
+          }
+        } catch (error) {
+          hilog.warn(0x0001, TAG, 'network capabilities unavailable code=%{public}d', (error as BusinessError).code ?? 0);
+        }
+      }
+    } catch (error) {
+      hilog.warn(0x0001, TAG, 'network enumeration failed code=%{public}d', (error as BusinessError).code ?? 0);
+    }
+    NetBinder.lastCellular = cellOk;
+    const wifi: connection.NetHandle | null = wifiOk ?? (lan ? wifiOther : null);
+    if (wifi !== null) { await NetBinder.pin(wifi, 'Wi-Fi'); }
+    else if (!lan && cellOk !== null) { await NetBinder.pin(cellOk, '蜂窝'); }
+    else { await NetBinder.useSystemRoute(); }
   }
 
 /** 判断服务器地址是否为局域网主机（内网 IPv4 / localhost / *.local / IPv6 回环）。域名一律视为公网 */
@@ -193,32 +225,17 @@ export class NetBinder {
     return false;
   }
 
-  /** 播放重试的降网兜底：当前绑 Wi-Fi 则切蜂窝（公网服务器可达），否则回系统默认网络。
-   * 解决"手表连着无出口的 Wi-Fi（bearer 是 Wi-Fi 但实际不通）导致播放一直失败"的问题。 */
-  static async bindFallback(serverUrl: string): Promise<void> {
-    NetBinder.lastServer = serverUrl;
-    // 局域网 NAS 保留正常选网，不强制走蜂窝或默认网。
-    if (NetBinder.isLanHost(serverUrl)) {
-      await NetBinder.bindBest(serverUrl);
-      return;
-    }
-    try {
-      if (NetBinder.bound.startsWith('Wi-Fi') && NetBinder.lastCellular !== null) {
-        await connection.setAppNet(NetBinder.lastCellular);
-        NetBinder.boundId = NetBinder.lastCellular.netId;
-        NetBinder.bound = '蜂窝';
-        hilog.info(0x0001, TAG, 'fallback bound to cellular');
-        return;
+  /** For an Internet source, release failed Wi-Fi to the system unless verified cellular is available. */
+  static bindFallback(serverUrl: string): Promise<void> {
+    if (NetBinder.isLanHost(serverUrl)) { return NetBinder.bindBest(serverUrl); }
+    return NetBinder.enqueue(async (): Promise<void> => {
+      NetBinder.lastServer = serverUrl;
+      if (NetBinder.bound.startsWith('Wi-Fi') && NetBinder.lastCellular !== null &&
+        NetBinder.lastCellular.netId !== NetBinder.lostId) {
+        await NetBinder.pin(NetBinder.lastCellular, '蜂窝');
+      } else {
+        await NetBinder.useSystemRoute(true);
       }
-      const def: connection.NetHandle = await connection.getDefaultNet();
-      if (def !== undefined) {
-        await connection.setAppNet(def);
-        NetBinder.boundId = def.netId;
-        NetBinder.bound = '默认';
-        hilog.info(0x0001, TAG, 'fallback bound to default');
-      }
-    } catch (error) {
-      hilog.warn(0x0001, TAG, 'bindFallback failed');
-    }
+    });
   }
 }

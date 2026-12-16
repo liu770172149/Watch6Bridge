@@ -214,7 +214,19 @@ export class PlayerModel {
       if (state === 'paused' && this.playerState === 'paused') { return; }
       this.playerState = state;
       if (state === 'initialized') {
-        p.prepare().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '准备播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
+        p.prepare().catch((error: BusinessError): void => {
+          if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
+          const code: number = error.code ?? 0;
+          hilog.warn(0x0001, TAG, 'prepare failed code=%{public}d', code);
+          // Keep the more specific AVPlayer event, its bounded retry, or the network recovery state.
+          if (this.errored || this.netLostFlag || !this.intent.wantsPlayback()) { return; }
+          this.errorMsg = this.loader?.failure || ('准备播放失败' + (code > 0 ? '（' + code + '）' : ''));
+          this.isPlaying = false;
+          this.errored = true;
+          this.intent.pause();
+          this.releasePlayer();
+          SessionService.stop();
+        });
       } else if (state === 'prepared') {
         // 注意：不要在这里清零 retryCount——prepared 只代表转码任务建立，
         // 之后引擎下载仍可能失败；在此清零会导致"prepared→失败→重试"无限循环、

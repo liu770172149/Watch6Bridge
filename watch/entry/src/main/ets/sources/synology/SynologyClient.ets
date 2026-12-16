@@ -1,3 +1,5 @@
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { NetBinder } from '../../common/NetBinder';
 import { AuthResult, SystemInfo, LibraryView, MediaItem } from '../../common/JellyfinClient';
@@ -42,6 +44,7 @@ export class SynologyClient {
     const headers: Record<string, string> = session ? sessionHeaders(session.sid, session.synoToken) : {};
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
     const req = http.createHttp();
+    let status: number = 0;
     try {
       const res = await req.request(url, {
         method: method, maxRedirects: 0, usingProxy: !url.startsWith('http://'),
@@ -50,9 +53,14 @@ export class SynologyClient {
         expectDataType: http.HttpDataType.STRING,
         connectTimeout: 8000, readTimeout: 20000, usingCache: false
       });
-      if (res.responseCode < 200 || res.responseCode >= 300) { throw new Error('DSM 连接失败，请检查网络'); }
+      status = res.responseCode;
+      if (status < 200 || status >= 300) { throw new Error('DSM 连接失败，请检查网络'); }
       return res.result as string;
-    } catch (error) { throw new Error('DSM 连接失败，请检查网络'); }
+    } catch (error) {
+      hilog.warn(0x0001, 'Watch6Bridge', 'DSM request failed http=%{public}d code=%{public}d',
+        status, (error as BusinessError).code ?? 0);
+      throw new Error('DSM 连接失败，请检查网络');
+    }
     finally { req.destroy(); }
   }
   private async discover(): Promise<DiscoveryResponse> {

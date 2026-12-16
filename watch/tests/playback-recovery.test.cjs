@@ -116,5 +116,99 @@ async function playing() {
     await NetBinder.bindFallback('https://192.168.1.10:5001');
     assert.deepEqual(events, [2, 'https://192.168.1.10:5001']);
   }
-  console.log('Passed 5 playback recovery scenarios with mocked HarmonyOS APIs');
+  // Prepare rejection alone must expose a safe numeric code, not a URL or token.
+  {
+    const { model, players } = await playing();
+    players[0].prepare = async () => { throw { code: 5411002, message: 'private endpoint' }; };
+    players[0].handlers.stateChange('initialized');
+    await drain();
+    assert.equal(model.errorMsg, '准备播放失败（5411002）');
+  }
+  // A paired AVPlayer error and prepare rejection must not cancel a scheduled route retry.
+  {
+    const { model, players, timeouts } = await playing();
+    players[0].prepare = async () => {
+      players[0].handlers.error({ code: 5411002, message: 'synthetic timeout' });
+      throw { code: 5411002 };
+    };
+    players[0].handlers.stateChange('initialized');
+    await drain();
+    assert.equal(timeouts.length, 1);
+    assert.match(model.errorMsg, /重试中/);
+    assert.equal(model.intent.wantsPlayback(), true);
+  }
+  const wifi = 101, bt = 102;
+  const publicServer = 'https://music.example.test';
+  const lanServer = 'https://192.168.1.20:5001';
+  function routes() {
+    const events = [], handlers = {}, systemHandlers = {};
+    const cfg = { fallback: bt, nets: [wifi, bt], wifiValidated: true, refuseWifi: false };
+    const connection = {
+      NetBearType: { BEARER_WIFI: 1, BEARER_BLUETOOTH: 2, BEARER_CELLULAR: 0 },
+      NetCap: { NET_CAPABILITY_VALIDATED: 16 },
+      getAllNets: async () => cfg.nets.map(netId => ({ netId })),
+      getDefaultNet: async () => ({ netId: cfg.fallback }),
+      getNetCapabilities: async n => ({
+        bearerTypes: [n.netId === wifi ? 1 : 2],
+        networkCap: n.netId === wifi && !cfg.wifiValidated ? [] : [16]
+      }),
+      setAppNet: async n => {
+        events.push(n.netId);
+        if (n.netId === wifi && cfg.refuseWifi) { throw { code: 2100003 }; }
+      },
+      createNetConnection: spec => {
+        if (spec) { assert.deepEqual(spec.netCapabilities.bearerTypes, [1, 0]); }
+        const callbacks = spec ? handlers : systemHandlers;
+        return { on: (name, f) => { callbacks[name] = f; }, register() {} };
+      }
+    };
+    const { NetBinder } = load('NetBinder', 'NetBinder', { hilog, connection });
+    NetBinder.watch();
+    NetBinder.onLost = () => events.push('lost');
+    NetBinder.onAvailable = () => events.push('available');
+    return { NetBinder, events, cfg, handlers, systemHandlers };
+  }
+  // The network list may still advertise the just-lost Wi-Fi. Explicit unbind precedes resuming via BT.
+  {
+    const { NetBinder, events, handlers } = routes();
+    await NetBinder.bindBest(publicServer);
+    handlers.netLost({ netId: wifi });
+    await drain();
+    await NetBinder.bindBest(publicServer);
+    assert.deepEqual(events, [wifi, 'lost', 0, 'available']);
+    assert.equal(NetBinder.currentText(), '系统默认（蓝牙）');
+  }
+  // Connected-but-unvalidated Wi-Fi must not displace usable system Bluetooth for a public NAS.
+  {
+    const { NetBinder, events, cfg } = routes();
+    cfg.wifiValidated = false;
+    await NetBinder.bindBest(publicServer);
+    assert.deepEqual(events, []);
+    assert.equal(NetBinder.currentText(), '系统默认（蓝牙）');
+    // LAN NAS can still need that Wi-Fi even though it has no public Internet.
+    await NetBinder.bindBest(lanServer);
+    assert.deepEqual(events, [wifi]);
+  }
+  // A zero default handle is not a recovered network; a later Bluetooth event can recover playback.
+  {
+    const { NetBinder, events, handlers, systemHandlers, cfg } = routes();
+    await NetBinder.bindBest(publicServer);
+    cfg.fallback = 0;
+    handlers.netLost({ netId: wifi });
+    await drain();
+    assert.deepEqual(events, [wifi, 'lost', 0]);
+    cfg.fallback = bt;
+    systemHandlers.netAvailable({ netId: bt });
+    await drain();
+    assert.deepEqual(events, [wifi, 'lost', 0, 'available']);
+  }
+  // If an explicit pin fails, clear it before using the default route; never pin BT itself.
+  {
+    const { NetBinder, events, cfg } = routes();
+    cfg.refuseWifi = true;
+    await NetBinder.bindBest(publicServer);
+    assert.deepEqual(events, [wifi, 0]);
+    assert.equal(NetBinder.currentText(), '系统默认（蓝牙）');
+  }
+  console.log('Passed 11 playback and route recovery scenarios with mocked HarmonyOS APIs');
 })().catch(error => { console.error(error); process.exitCode = 1; });
