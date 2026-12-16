@@ -123,7 +123,7 @@ jobs:
           - APK 构建、单元测试和签名校验已通过。
           - 源码提交：\`${SOURCE_SHA}\`
           - 原始构建：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN}
-          - 当前阶段为 M0，包含高德结构化导航诊断（真机字段值待验证）；尚不包含手表同步功能。
+          - 当前阶段为 M0，包含 Shizuku 可选权限诊断及高德活动通知快照（真机待验证）；尚不包含手表同步功能。
           - 该 APK 使用云端调试签名，不保证与其他构建签名一致；不匹配时需先备份并卸载旧调试包。
 
           直接下载 Watch6Bridge-debug.apk 安装；SHA256SUMS.txt 可用于校验。

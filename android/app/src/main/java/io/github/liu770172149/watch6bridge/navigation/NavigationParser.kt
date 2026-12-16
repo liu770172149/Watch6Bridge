@@ -54,8 +54,8 @@ object NavigationParser {
      * Distance-only text is accepted only with a separate explicit direction,
      * and only when both fields came from the same notification callback.
      */
-    fun parse(title: CharSequence?, text: CharSequence?, expanded: CharSequence?): Guidance? {
-        val fields = listOfNotNull(title, text, expanded).filter { it.length in 1..512 }
+    fun parse(vararg input: CharSequence?): Guidance? {
+        val fields = input.filterNotNull().filter { it.length in 1..512 }
             .map { it.toString().trim() }.filter { it.isNotEmpty() }
         if (fields.isEmpty() || fields.any { noise.containsMatchIn(it) }) return null
         val states = fields.mapNotNull {
