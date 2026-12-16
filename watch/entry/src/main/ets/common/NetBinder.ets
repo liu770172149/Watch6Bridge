@@ -195,9 +195,15 @@ export class NetBinder {
 
   /** 播放重试的降网兜底：当前绑 Wi-Fi 则切蜂窝（公网服务器可达），否则回系统默认网络。
    * 解决"手表连着无出口的 Wi-Fi（bearer 是 Wi-Fi 但实际不通）导致播放一直失败"的问题。 */
-  static async bindFallback(): Promise<void> {
+  static async bindFallback(serverUrl: string): Promise<void> {
+    NetBinder.lastServer = serverUrl;
+    // 局域网 NAS 保留正常选网，不强制走蜂窝或默认网。
+    if (NetBinder.isLanHost(serverUrl)) {
+      await NetBinder.bindBest(serverUrl);
+      return;
+    }
     try {
-      if (NetBinder.bound === 'Wi-Fi' && NetBinder.lastCellular !== null && !NetBinder.isLanHost(NetBinder.lastServer)) {
+      if (NetBinder.bound.startsWith('Wi-Fi') && NetBinder.lastCellular !== null) {
         await connection.setAppNet(NetBinder.lastCellular);
         NetBinder.boundId = NetBinder.lastCellular.netId;
         NetBinder.bound = '蜂窝';

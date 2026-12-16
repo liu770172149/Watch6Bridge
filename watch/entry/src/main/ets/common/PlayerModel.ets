@@ -47,6 +47,7 @@ export class PlayerModel {
   queue: TrackInfo[] = [];
   index: number = -1;
   private avPlayer: media.AVPlayer | null = null;
+  private pausingPlayer: media.AVPlayer | null = null;
   private ticker: number = -1;
   private chain: Promise<void> = Promise.resolve();
   private retryBudget: RetryBudget = new RetryBudget();
@@ -72,7 +73,8 @@ export class PlayerModel {
    * 播放入口：把切歌请求串进 Promise 链，保证快速连点时旧播放器一定先释放，不会多首同时播。
    * resumeFrom > 0 表示断点续播（弱网重试/断网恢复时传入上次播放位置，避免从头播放导致进度与歌词全乱）。
    */
-  requestPlay(tracks: TrackInfo[], index: number, resumeFrom: number = -1, automatic: boolean = false, serverOffset: boolean = false): void {
+  requestPlay(tracks: TrackInfo[], index: number, resumeFrom: number = -1, automatic: boolean = false, serverOffset: boolean = false,
+    useFallbackNetwork: boolean = false): void {
     if (index < 0 || index >= tracks.length) {
       return;
     }
@@ -100,7 +102,7 @@ export class PlayerModel {
       SessionService.stop();
       if (this.intent.mayPlay(epoch) && token === AppStorage.get<string>('accessToken') &&
         server === AppStorage.get<string>('serverUrl') && source === activeSource()) {
-        await this.doPlay(tracks, index, resumeFrom, epoch, serverOffset);
+        await this.doPlay(tracks, index, resumeFrom, epoch, serverOffset, useFallbackNetwork);
       }
     }).catch(async (_error: Error): Promise<void> => {
       if (this.intent.current(epoch)) {
@@ -119,7 +121,8 @@ export class PlayerModel {
    * 状态机：initialized(设置url后) 必须显式 prepare()；prepared 里取时长并 play；completed 按模式自动连播。
    * 时长兜底：AVPlayer 对 Jellyfin 转码流返回的 duration 不可靠（实测出现过 134217400 的垃圾值），
    * 不合理时改用曲目自带的 durationMs（Jellyfin RunTimeTicks 换算）。 */
-  private async doPlay(tracks: TrackInfo[], index: number, resumeFrom: number, epoch: number, serverOffset: boolean): Promise<void> {
+  private async doPlay(tracks: TrackInfo[], index: number, resumeFrom: number, epoch: number,
+    serverOffset: boolean, useFallbackNetwork: boolean): Promise<void> {
     this.playAttemptAt = Date.now();
     const t0: TrackInfo = tracks[index];
     const token: string = AppStorage.get<string>('accessToken') ?? '';
@@ -140,7 +143,12 @@ export class PlayerModel {
     this.timeOffset = req.offsetMs;
     // 起流前确保已绑定到最优网络（Wi-Fi 优先），避免恢复播放/冷启动路径从未绑网而走蓝牙代理；
     // 传流地址用于判断服务器是否在内网——公网服务器会跳过"带感叹号"的不可用 Wi-Fi
-    await NetBinder.bindBest(server);
+    // 失败重试只走一次选网，避免把刚选的备用网络覆盖回原 Wi-Fi。
+    if (useFallbackNetwork) {
+      await NetBinder.bindFallback(server);
+    } else {
+      await NetBinder.bindBest(server);
+    }
     if (!this.intent.mayPlay(epoch)) { return; }
     this.errorMsg = '';
     this.errored = false;
@@ -189,10 +197,7 @@ export class PlayerModel {
         this.retryTimer = setTimeout(() => {
           this.retryTimer = -1;
           if (!this.intent.mayPlay(epoch)) { return; }
-          // 最后一次重试前先降网兜底（Wi-Fi 不通时切蜂窝/默认网），避免死绑在不可用的 Wi-Fi 上
-          NetBinder.bindFallback().then((): void => {
-            if (this.intent.mayPlay(epoch)) { this.requestPlay(this.queue, this.index, resumePos, true); }
-          });
+          this.requestPlay(this.queue, this.index, resumePos, true, false, true);
         }, retryDelay);
       } else {
         this.errorMsg = '播放出错，请重试';
@@ -202,6 +207,7 @@ export class PlayerModel {
     });
     p.on('stateChange', (state: media.AVPlayerState): void => {
       if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
+      if (state === 'paused' && this.playerState === 'paused') { return; }
       this.playerState = state;
       if (state === 'initialized') {
         p.prepare().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '准备播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
@@ -242,7 +248,10 @@ export class PlayerModel {
         }
       } else if (state === 'playing') {
         // 同一次播放的自动重试预算不随 playing 事件重置。
-        if (!this.intent.mayPlay(epoch)) { p.pause().catch((): void => {}); return; }
+        if (!this.intent.mayPlay(epoch)) {
+          if (this.pausingPlayer !== p) { p.pause().catch((): void => {}); }
+          return;
+        }
         this.isPlaying = true;
         this.startSession(epoch);
         if (this.errorMsg === '缓冲中，等待网络…') {
@@ -569,9 +578,10 @@ export class PlayerModel {
 /** 继续播放：播放器实例不在（被杀或冷启动恢复态）时，用已持久化的队列重新起播 */
   resume(): void {
     if (this.queue.length === 0 || this.index < 0) { return; }
+    const p: media.AVPlayer | null = this.avPlayer;
+    if (p !== null && this.pausingPlayer === p) { return; }
     this.intent.resume();
     this.netLostFlag = false;
-    const p: media.AVPlayer | null = this.avPlayer;
     if (p === null || !this.intent.current(this.playerEpoch) || this.errored || this.playerState === 'completed') {
       // 实例不存在或已处于 error 态（error 态的 AVPlayer 不能复用），重新起流
       if (this.queue.length > 0 && this.index >= 0) {
@@ -590,11 +600,16 @@ export class PlayerModel {
 
 /** 仅暂停（系统播控/断网时调用），同步播控中心状态 */
   pauseOnly(): void {
+    const p: media.AVPlayer | null = this.avPlayer;
+    if (p !== null && this.pausingPlayer === p) { return; }
     this.intent.pause();
     this.netLostFlag = false;
     this.cancelRetry();
-    const p: media.AVPlayer | null = this.avPlayer;
-    if (p !== null && this.playerState === 'playing') { p.pause().catch((): void => {}); }
+    if (p !== null && this.playerState === 'playing' && !this.resuming && this.intent.current(this.playerEpoch)) {
+      this.pausingPlayer = p;
+      this.pauseActivePlayer(p, this.playerEpoch);
+      return;
+    }
     if (this.resuming || p === null || !this.intent.current(this.playerEpoch) ||
       (this.playerState !== 'playing' && this.playerState !== 'paused')) {
       this.intent.stop();
@@ -606,7 +621,32 @@ export class PlayerModel {
     SessionService.stop();
   }
 
-/** 播放/暂停切换（UI 按钮用） */
+  private async pauseActivePlayer(p: media.AVPlayer, epoch: number): Promise<void> {
+    try {
+      await p.pause();
+      if (this.avPlayer === p && this.intent.current(epoch)) {
+        // 若 paused 事件已先到，它已同步界面和播控，不重复停止。
+        if (this.playerState === 'playing') {
+          this.playerState = 'paused';
+          this.isPlaying = false;
+          SessionService.updateState(false);
+          SessionService.stop();
+        }
+        if (this.errorMsg === '暂停失败，请重试') { this.errorMsg = ''; }
+      }
+    } catch (error) {
+      if (this.avPlayer === p && this.intent.current(epoch) && this.playerState === 'playing' && !this.errored) {
+        // 暂停失败时保留实际播放状态和系统播控，允许用户重试。
+        this.intent.resume();
+        this.isPlaying = true;
+        this.errorMsg = '暂停失败，请重试';
+      }
+    } finally {
+      if (this.pausingPlayer === p) { this.pausingPlayer = null; }
+    }
+  }
+
+  /** 播放/暂停切换（UI 按钮用） */
   toggle(): void {
     if (this.intent.wantsPlayback()) {
       this.pauseOnly();
@@ -648,6 +688,7 @@ export class PlayerModel {
     }
     const p: media.AVPlayer | null = this.avPlayer;
     this.avPlayer = null;
+    this.pausingPlayer = null;
     this.playerEpoch = -1;
     this.playerState = 'idle';
     this.playAfterSeekDone = false;
