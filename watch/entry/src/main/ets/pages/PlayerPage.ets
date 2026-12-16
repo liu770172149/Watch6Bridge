@@ -147,6 +147,8 @@ struct PlayerPage {
       const resp: http.HttpResponse = await req.request(cover.url, {
         method: http.RequestMethod.GET,
         header: cover.headers,
+        maxRedirects: cover.url.startsWith('http://') ? 0 : undefined,
+        usingProxy: !cover.url.startsWith('http://'),
         usingCache: false,
         connectTimeout: 6000,
         readTimeout: 10000,

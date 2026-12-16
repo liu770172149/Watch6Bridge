@@ -12,13 +12,17 @@ export function sourceLabel(): string {
 
 /** A source is captured when the client is created; never switch a live request to another NAS. */
 export class MusicClient {
-  private jellyfin: JellyfinClient;
+  private jellyfinClient: JellyfinClient | null = null;
+  private get jellyfin(): JellyfinClient {
+    if (this.jellyfinClient === null) { throw new Error('Wrong music source'); }
+    return this.jellyfinClient;
+  }
   private synology: SynologyClient;
   private source: string;
   private token: string = '';
   constructor(server: string, source: string = activeSource()) {
     this.source = source;
-    this.jellyfin = new JellyfinClient(server);
+    if (source !== 'audio_station') { this.jellyfinClient = new JellyfinClient(server); }
     this.synology = new SynologyClient(server);
   }
   setToken(token: string): void {
@@ -26,7 +30,7 @@ export class MusicClient {
     if (this.source === 'audio_station') { this.synology.setToken(token); }
     else { this.jellyfin.setToken(token); }
   }
-  getServerUrl(): string { return this.jellyfin.getServerUrl(); }
+  getServerUrl(): string { return this.source === 'audio_station' ? this.synology.getServerUrl() : this.jellyfin.getServerUrl(); }
   async getSystemInfo(): Promise<SystemInfo> {
     if (this.source === 'audio_station') { return this.synology.getSystemInfo(); }
     return this.jellyfin.getSystemInfo();

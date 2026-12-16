@@ -44,7 +44,7 @@ struct Index {
       AppStorage.setOrCreate('maxBitrate', 128000);
     }
     AppStorage.setOrCreate('serverUrl', this.serverUrl);
-    this.stage = this.serverUrl.length > 0 ? 'login' : 'server';
+    this.stage = this.serverUrl.startsWith('https://') ? 'login' : 'server';
   }
 
   private clearCredentials(): void {

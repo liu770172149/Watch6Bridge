@@ -5,6 +5,7 @@
  * 播放出错自动重试。对外通过 playerModel 单例共享状态，UI 侧用 @State 持有引用观察变化。
  */
 
+import { AudioRangeLoader } from './AudioRangeLoader';
 import { media } from '@kit.MediaKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -46,6 +47,7 @@ export class PlayerModel {
   mode: string = 'sequence';
   queue: TrackInfo[] = [];
   index: number = -1;
+  private loader: AudioRangeLoader | null = null;
   private avPlayer: media.AVPlayer | null = null;
   private pausingPlayer: media.AVPlayer | null = null;
   private ticker: number = -1;
@@ -183,11 +185,13 @@ export class PlayerModel {
       // 转码（AAC/m4a）失败时保守重试：每次重试都会在服务端新建一个转码任务，
       // 频繁重试会刷屏且无用——最多 1 次、间隔 4 秒；直出（MP3/原始）保持 2 次 1.5 秒
       const codec: string = AppStorage.get<string>('audioCodec') ?? 'mp3';
+      const detail = this.loader?.failure || (error.code === 5411001 ? '主机解析失败 5411001' :
+        error.code === 5400106 ? '格式不支持 5400106' : '播放器错误 ' + error.code);
       const isTranscode: boolean = codec === 'aac';
       const maxRetry: number = isTranscode ? 1 : 2;
       const retryDelay: number = isTranscode ? 4000 : 1500;
       if (this.queue.length > 0 && this.index >= 0 && this.retryBudget.consume(maxRetry)) {
-        this.errorMsg = '网络波动，自动重试中…';
+        this.errorMsg = detail + ' · 重试中';
         // currentTime 异常时回退到最后有效进度，避免从头播放
         const resumePos: number = this.positionMs > 0 ? this.positionMs :
           (this.lastGoodPos > 0 ? this.lastGoodPos : -1);
@@ -200,7 +204,7 @@ export class PlayerModel {
           this.requestPlay(this.queue, this.index, resumePos, true, false, true);
         }, retryDelay);
       } else {
-        this.errorMsg = '播放出错，请重试';
+        this.errorMsg = detail;
         this.intent.pause();
         this.releasePlayer();
       }
@@ -247,6 +251,7 @@ export class PlayerModel {
           p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
         }
       } else if (state === 'playing') {
+        hilog.info(0x0001, TAG, 'AVPlayer playing');
         // 同一次播放的自动重试预算不随 playing 事件重置。
         if (!this.intent.mayPlay(epoch)) {
           if (this.pausingPlayer !== p) { p.pause().catch((): void => {}); }
@@ -289,39 +294,7 @@ export class PlayerModel {
             this.requestPlay(this.queue, this.index, target, true, true);
             return;
           }
-          this.errorMsg = '此音频流不支持断点跳转，将从实际位置播放';
-        }
-        p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
-      }
-    });
-/** 系统每约 100ms 上报一次播放进度；按 500ms 阈值节流后再写入 @Observed 字段，
-     * 避免 10Hz 的状态通知触发全 UI 重渲染（手表功耗敏感） */
-    p.on('timeUpdate', (t: number): void => {
-      if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
-      const pos: number = t >= 0 ? t + this.timeOffset : t;
-      if (pos >= 0 && Math.abs(pos - this.positionMs) >= 500) {
-        this.positionMs = pos;
-      }
-    });
-    this.queue = tracks;
-    this.index = index;
-    this.persistNow();
-    this.resuming = false;
-    this.trackName = t.name;
-    this.artistName = t.artist;
-    this.currentId = t.id;
-    this.positionMs = resumeFrom > 0 ? resumeFrom : 0;
-    this.durationMs = 0;
-    this.isPlaying = false;
-    this.ticker = setInterval(() => {
-      if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
-      const cur: media.AVPlayer | null = this.avPlayer;
-      if (cur !== null) {
-        const raw: number = cur.currentTime;
-        // StartTimeTicks 兜底起流后引擎时间轴从 0 计，加偏移还原真实进度
-        if (raw >= 0) { this.positionMs = raw + this.timeOffset; }
-      }
-      // currentTime 在卡顿/缓冲瞬间可能返回 -1，不能用作断点；记录已知的最大有效进度
+          this.errorMsg = '�^m�G����ƭyߔ回 -1，不能用作断点；记录已知的最大有效进度
       if (!this.resuming && this.positionMs >= 0) {
         this.lastGoodPos = this.positionMs;
       }
@@ -382,7 +355,12 @@ export class PlayerModel {
         this.lastPos = this.positionMs;
       }
     }, 2000);
-    const src: media.MediaSource = media.createMediaSourceWithUrl(req.url, req.headers);
+    const ranged = source === 'audio_station' && req.url.includes('method=stream&');
+    const src: media.MediaSource = media.createMediaSourceWithUrl(req.url, ranged ? {} : req.headers);
+    if (ranged) {
+      this.loader = new AudioRangeLoader(req);
+      src.setMediaResourceLoaderDelegate(this.loader);
+    }
     await p.setMediaSource(src);
     if (!this.intent.current(epoch)) { return; }
 /** 挂接网络断开/恢复回调：断网暂停并提示，恢复后自动续播当前曲目 */
@@ -682,6 +660,8 @@ export class PlayerModel {
 
 /** 释放播放器：先清进度轮询，再 release AVPlayer 实例，异常静默（释放失败不影响后续播放） */
   private async releasePlayer(): Promise<void> {
+    this.loader?.dispose();
+    this.loader = null;
     if (this.ticker >= 0) {
       clearInterval(this.ticker);
       this.ticker = -1;

@@ -1,0 +1,71 @@
+// Run with TypeScript 5.8.3 on NODE_PATH. No network or account required.
+const assert = require('node:assert/strict');
+const ts = require('typescript');
+const path = require('node:path');
+const source = require('node:fs').readFileSync(path.join(__dirname, '../entry/src/main/ets/common/AudioRangeLoader.ets'), 'utf8');
+const js = ts.transpileModule(source, { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020
+} }).outputText;
+const url = 'https://music.example.test/stream';
+const mod = {};
+const pending = [];
+const kits = {
+  media: { LoadingRequestError: { LOADING_ERROR_SUCCESS: 0, LOADING_ERROR_NO_RESOURCE: 2 } },
+  hilog: { info() {}, warn() {} },
+  http: { RequestMethod: { GET: 'GET' }, HttpDataType: { ARRAY_BUFFER: 1 },
+    createHttp() {
+      return { destroy() { this.closed = true; },
+        request(target, opts) {
+          assert.equal(target, url);
+          assert.equal(opts.maxRedirects, 0);
+          assert.equal(opts.header.Cookie, 'id=fixture');
+          return new Promise(resolve => pending.push({ resolve, opts, job: this }));
+        }
+      };
+    }
+  }
+};
+new Function('exports', 'require', js)(mod, () => kits);
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function test() {
+  const loader = new mod.AudioRangeLoader({ url, headers: { Cookie: 'id=fixture' } });
+  const events = [];
+  const id = loader.open({ url,
+    respondHeader(i, h) { events.push(h['Content-Length']); },
+    respondData(i, offset, data) { events.push(offset); return Math.min(131072, data.byteLength); },
+    finishLoading(i, code) { events.push('end' + code); }
+  });
+  assert(id > 0);
+  assert.equal(loader.open({ url: url + '/other' }), -1);
+  const reply = async (job, start, len, status = 206) => {
+    job.resolve({ responseCode: status, result: new ArrayBuffer(len),
+      header: { 'content-range': 'bytes ' + start + '-' + (start + len - 1) + '/262150' } });
+    await tick();
+    assert(job.job.closed);
+  };
+  loader.read(id, 0, -1);
+  assert.equal(pending[0].opts.header.Range, 'bytes=0-262143');
+  await reply(pending.shift(), 0, 262144);
+  assert.equal(pending[0].opts.header.Range, 'bytes=262144-262149');
+  await reply(pending.shift(), 262144, 6);
+  assert.deepEqual(events.splice(0), ['262150', 0, 131072, 262144, 'end0']);
+  loader.read(id, 42, 8);
+  const stale = pending.shift();
+  loader.read(id, 55, 2);
+  await reply(stale, 42, 8);
+  await reply(pending.shift(), 55, 2);
+  assert.deepEqual(events.splice(0), ['2', 55, 'end0']);
+  loader.read(id, 10, 2);
+  await reply(pending.shift(), 0, 2);
+  assert.deepEqual(events.splice(0), ['end2']);
+  loader.read(id, 0, 2);
+  await reply(pending.shift(), 0, 2, 302);
+  assert.deepEqual(events.splice(0), ['end2']);
+  loader.read(id, 0, 2);
+  loader.dispose();
+  await reply(pending.shift(), 0, 2);
+  assert.deepEqual(events, []);
+  assert.equal(loader.open({ url }), -1);
+  console.log('AudioRangeLoader mock regression tests passed');
+}
+test().catch(e => { console.error(e); process.exitCode = 1; });

@@ -1,3 +1,4 @@
+import { loginMessage } from '../sources/synology/SynologyProtocol';
 /** 账密登录页：Jellyfin AuthenticateByName，认证凭证仅内存保存。 */
 import { AuthResult } from '../common/JellyfinClient';
 import { MusicClient } from '../common/MusicClient';
@@ -41,8 +42,8 @@ export struct LoginView {
       this.otp = '';
       this.loggingIn = false;
       this.errorMsg = '登录失败，请检查账号、密码及应用权限';
-      if (error instanceof Error && (error.message === 'DSM 需要二次验证，请输入验证码' || error.message === 'DSM 验证码错误')) {
-        this.errorMsg = error.message;
+      if (this.source === 'audio_station' && error instanceof Error) {
+        this.errorMsg = loginMessage(error.message);
       }
     }
   }

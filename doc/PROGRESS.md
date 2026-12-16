@@ -2,6 +2,14 @@
 
 ## 当前音乐工作线（2026-12-16）
 
+- 0.3.4-dev（本地）针对真机 AVPlayer 5411001，Audio Station 原始流改用应用侧分段请求，禁止跳转并校验字节范围。160 项协议断言及 audio_range.test.cjs 模拟回归通过。SDK 26.0.1 完整签名构建成功，SHA-256 8a06b3e98f8ebce60cf051345ca158905591bdfb318e7fcc653288f7c6c02c28。手表已安装启动，用户确认 WATCH 6 已可正常播放。真机已验证实际出声。暂停、拖动、切歌及 MP3 转码待测，MP3 转码仍用系统直连。
+
+- 0.3.3-dev（本地修复）在电脑端复现登录后表单会话返回 105。改用 Cookie 与 X-SYNO-TOKEN 后可用 HTTPS 读取服务信息、目录、歌曲及音频和封面各 256 字节，已注销。160 条断言通过。SDK 26.0.1 签名包 SHA-256 88872081f432fe25652699bd504989f42d104896f2c977132f44a7501875e51a，真机安装启动通过，待验证手表实际登录、连续播放与播放器跨域重定向行为。
+
+- 0.3.2-dev（基于 f98c861 的本地改动）新增 Audio Station 局域网 HTTP 确认与地址限制。147 项协议及生命周期断言通过，本地电脑使用应用协议代码通过 7 项公开接口发现和版本路径检查。SDK 26.0.1 编译签名成功，HAP SHA-256 2d974d6a37766629348a7641f8ff0c9c1c589473c7bb495ccc6eca991dac396d。WATCH 6 真机已安装、启动。待验证手表网络、登录、播放及媒体重定向。
+
+- 2026-12-16 · f98c861 / 0.3.1-dev。本地 Windows、SDK 26.0.1、TypeScript 5.8.3，117 项协议和生命周期断言通过。完整编译和调试签名成功，HAP SHA-256 为 21c843dabce5463382f1bd8e7dea1f8b576927297263a519f127780f86d44f33。WATCH 6（NIZ-AL00，HarmonyOS 7.0.0.130）通过 WLAN HDC 安装并启动，复查进程仍在运行，三项声明权限已授予。编译器提示异常处理、弃用接口、音频能力兼容性和音量权限。未验证音源网络路径、登录、播放、音量和后台播控。下一步先验证 Jellyfin 首曲播放及暂停恢复，再测 Audio Station。
+
 - v0.3.1-dev 深度审查基线 054124c，审查记录见 [WATCH_CODE_REVIEW.md](WATCH_CODE_REVIEW.md)。修复队列所有权、旧异步结果、群晖曲目映射和分页、播放器重试/时间轴/超时、封面与会话清理；新增回归断言。实际编译/测试结果另记。
 
 - v0.3.0-dev（源码 eb60419，2026-12-16）：HAP run [49770958037](https://github.com/liu770172149/Watch6Bridge/actions/runs/49770958037) 成功，官方 SDK SHA-256 校验通过，CompileArkTS 6s151ms，BUILD SUCCESSFUL in 9s599ms，92 条 ArkTS 警告，无编译错误；工具链安装仍报告 1 项高危 npm 依赖提示，影响待核查。协议 run [49770957974](https://github.com/liu770172149/Watch6Bridge/actions/runs/49770957974) 72 项断言通过。已下载 Artifact [16986125463](https://github.com/liu770172149/Watch6Bridge/actions/runs/49770958037/artifacts/16986125463)，ZIP 和 HAP CRC 均通过，HAP 574534 bytes，SHA-256 29a3190329656474198ba9387a4c9ea12d9aad8ecd4b66135c9bfc96016619ff 与包内校验文件一致。module.json 版本 0.3.0-dev / versionCode 3，wearable，兼容/目标 API 26，modules.abc 已生成。未签名，未进行真实 NAS、设备安装、播放或 OTP 测试。

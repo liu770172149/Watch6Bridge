@@ -1,10 +1,10 @@
 import { normalizeServer } from './sources/MusicSourceProvider';
 import { JellyfinStreamProvider } from './sources/jellyfin/JellyfinStreamProvider';
-import { apiUrl, discoveryUrl, readApi, DiscoveredApi } from './sources/synology/SynologyApiDiscovery';
+import { normalizeSynologyServer, apiUrl, discoveryUrl, readApi, DiscoveredApi } from './sources/synology/SynologyApiDiscovery';
 
 import { PlaybackIntent } from './common/PlaybackIntent';
 
-import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext } from './sources/synology/SynologyProtocol';
+import { sessionHeaders, loginMessage, versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext } from './sources/synology/SynologyProtocol';
 
 import { sanitizeQueue, wrapQueue, unwrapQueue } from './common/QueueState';
 import { mediaSeekPosition, preferredDuration, retryAllowed, RetryBudget } from './common/PlaybackTimeline';
@@ -38,6 +38,23 @@ equal(resumed.url.endsWith('StartTimeTicks=50000000'), true);
 equal(resumed.offsetMs, 5000);
 rejects(() => provider.stream(options, ''));
 const api: DiscoveredApi = { path: 'entry.cgi', minVersion: 1, maxVersion: 7 };
+const lan = 'http://192.168.77.8:5000';
+equal(normalizeSynologyServer(lan + '/'), lan);
+equal(normalizeSynologyServer(base), base);
+for (const ip of ['10.0.0.1','172.16.0.1','172.31.255.254','192.168.0.1']) {
+  equal(normalizeSynologyServer('http://' + ip), 'http://' + ip);
+}
+for (const authority of ['172.15.0.1','172.32.0.1','192.169.0.1','127.0.0.1','169.254.1.1','music.example.test',
+  '10.1.1.256','10.1.01.1','10.0.1','10.1.1.2:0','10.1.1.2:65536','10.1.1.2@host','10.1.1.2/path',
+  '10.1.1.2?x=1','10.1.1.2#x','[::1]','167772161','10.1.1.2%2F','10.1.1.2:80@host']) {
+  rejects(() => discoveryUrl('http://' + authority));
+}
+rejects(() => provider.stream({...options,serverUrl:lan},'fixture'));
+equal(discoveryUrl(lan).startsWith(lan + '/webapi/entry.cgi?'),true);
+equal(apiUrl(lan,api,6),lan + '/webapi/entry.cgi');
+for(const cover of [true,false]) {
+  equal(mediaRequest(lan,api,'fixture','test','',true,cover).url.startsWith(lan + '/webapi/'),true);
+}
 equal(apiUrl(base, api, 6), base + '/webapi/entry.cgi');
 equal(discoveryUrl(base).includes('SYNO.AudioStation.Stream'), true);
 equal(readApi({ success: true, data: { 'SYNO.API.Auth': api } }, 'SYNO.API.Auth').path, 'entry.cgi');
@@ -97,7 +114,7 @@ equal(pageTarget(nextPageId('dir:synthetic',100)).offset,100);
 rejects(() => pageTarget('as:page:-1:dir'));
 const streamApi: DiscoveredApi = {path:'AudioStation/stream.cgi',minVersion:1,maxVersion:2};
 const raw = mediaRequest(base,streamApi,'music_fixture','fixture-session','',false,false);
-equal(raw.url,base+'/webapi/AudioStation/stream.cgi?api=SYNO.AudioStation.Stream&version=2&method=stream&id=music_fixture&_sid=fixture-session');
+equal(raw.url,base+'/webapi/AudioStation/stream.cgi?api=SYNO.AudioStation.Stream&version=2&method=stream&id=music_fixture');
 equal(raw.offsetMs,0);
 const trans = mediaRequest(base,streamApi,'music_fixture','fixture-session','',true,false);
 equal(trans.url.includes('/stream.cgi/0.mp3?'),true);
@@ -105,7 +122,19 @@ equal(trans.url.includes('method=transcode'),true);
 equal(trans.url.includes('format=mp3'),true);
 equal(trans.url.includes('StartTimeTicks'),false);
 equal(mediaRequest(base,{...streamApi,path:'AudioStation/cover.cgi'},'music_fixture','fixture-session','',false,true).url.includes('method=getsongcover'),true);
-equal(mediaRequest(base,streamApi,'music_fixture','fixture-session','fixture-csrf',false,false).url.includes('SynoToken=fixture-csrf'),true);
+for (const cover of [true,false]) {
+  const media = mediaRequest(base,streamApi,'music_fixture','fixture-session','fixture-csrf',false,cover);
+  equal(media.url.includes('fixture-session'),false);
+  equal(media.url.includes('fixture-csrf'),false);
+  equal(media.headers.Cookie,'id=fixture-session');
+  equal(media.headers['X-SYNO-TOKEN'],'fixture-csrf');
+}
+equal(sessionHeaders('sid','')['X-SYNO-TOKEN'],undefined);
+rejects(()=>sessionHeaders('sid; other=1',''));
+rejects(()=>sessionHeaders('sid','x\r\nTest:1'));
+equal(loginMessage(errorText(403)),errorText(403));
+equal(loginMessage('已登录，Audio Station 拒绝访问（105）'),'已登录，Audio Station 拒绝访问（105）');
+equal(loginMessage('private-fixture').includes('private-fixture'),false);
 rejects(() => mediaRequest(base,streamApi,'music_fixture','','',false,false));
 rejects(() => mediaRequest(base,{...streamApi,path:'../stream.cgi'},'music_fixture','fixture-session','',false,false));
 // Review regression fixtures.

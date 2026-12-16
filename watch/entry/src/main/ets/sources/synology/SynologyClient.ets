@@ -1,9 +1,10 @@
 import { http } from '@kit.NetworkKit';
 import { NetBinder } from '../../common/NetBinder';
 import { AuthResult, SystemInfo, LibraryView, MediaItem } from '../../common/JellyfinClient';
-import { normalizeServer, StreamRequest } from '../MusicSourceProvider';
+import { normalizeSynologyServer } from './SynologyApiDiscovery';
+import { StreamRequest } from '../MusicSourceProvider';
 import { apiUrl, discoveryUrl, readApi, DiscoveryResponse, DiscoveredApi } from './SynologyApiDiscovery';
-import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, CatalogItem,
+import { sessionHeaders, versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, CatalogItem,
   CatalogPage, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext, SynoData, SynoResponse, SynoItem } from './SynologyProtocol';
 
 const AUTH: string = 'SYNO.API.Auth';
@@ -33,23 +34,25 @@ export class SynologyClient {
   private static session: SynologySession | null = null;
   private serverUrl: string;
   private token: string = '';
-  constructor(server: string) { this.serverUrl = normalizeServer(server); }
+  constructor(server: string) { this.serverUrl = normalizeSynologyServer(server); }
   getServerUrl(): string { return this.serverUrl; }
   setToken(token: string): void { this.token = token; }
 
-  private async send(url: string, method: http.RequestMethod, body?: string): Promise<string> {
+  private async send(url: string, method: http.RequestMethod, body?: string, session?: SynologySession): Promise<string> {
+    const headers: Record<string, string> = session ? sessionHeaders(session.sid, session.synoToken) : {};
+    headers['Content-Type'] = 'application/x-www-form-urlencoded';
     const req = http.createHttp();
     try {
       const res = await req.request(url, {
-        method: method,
-        header: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        method: method, maxRedirects: 0, usingProxy: !url.startsWith('http://'),
+        header: headers,
         extraData: body,
         expectDataType: http.HttpDataType.STRING,
         connectTimeout: 8000, readTimeout: 20000, usingCache: false
       });
-      if (res.responseCode < 200 || res.responseCode >= 300) { throw new Error('DSM HTTP 请求失败'); }
+      if (res.responseCode < 200 || res.responseCode >= 300) { throw new Error('DSM 连接失败，请检查网络'); }
       return res.result as string;
-    } catch (error) { throw new Error('DSM HTTP 请求失败'); }
+    } catch (error) { throw new Error('DSM 连接失败，请检查网络'); }
     finally { req.destroy(); }
   }
   private async discover(): Promise<DiscoveryResponse> {
@@ -81,20 +84,19 @@ export class SynologyClient {
     }
   }
   private async call(discovery: DiscoveryResponse, name: string, wanted: number,
-    method: string, extra: Record<string, string>): Promise<SynoResponse> {
+    method: string, extra: Record<string, string>, session?: SynologySession): Promise<SynoResponse> {
     const api: DiscoveredApi = readApi(discovery, name);
     const version: number = versionFor(api, wanted);
     const body: string = encodeParams(requestParams(name, api, version, method, extra));
-    const raw = await this.send(apiUrl(this.serverUrl, api, version), http.RequestMethod.POST, body);
+    const raw = await this.send(apiUrl(this.serverUrl, api, version), http.RequestMethod.POST, body, session);
     return JSON.parse(raw) as SynoResponse;
   }
   private async authed(name: string, version: number, method: string, extra: Record<string, string>): Promise<SynoData> {
     const session = this.requireSession();
-    extra['_sid'] = session.sid;
-    if (session.synoToken.length > 0) { extra['SynoToken'] = session.synoToken; }
-    const r = await this.call(session.discovery, name, version, method, extra);
+    const r = await this.call(session.discovery, name, version, method, extra, session);
     if (r.success !== true) {
       const code: number = r.error?.code ?? 0;
+      if (name === INFO && code === 105) { throw new Error('已登录，Audio Station 拒绝访问（105）'); }
       if (expiredCode(code)) { SynologyClient.signalExpired(session); }
       throw new Error(errorText(code));
     }
@@ -127,7 +129,8 @@ export class SynologyClient {
       if (!session.mp3 && AppStorage.get<string>('audioCodec') === 'mp3') { AppStorage.setOrCreate('audioCodec', 'raw'); }
     } catch (error) {
       await this.logout();
-      throw new Error('无法访问 Audio Station，请检查应用权限');
+      if (error instanceof Error && error.message === '已登录，Audio Station 拒绝访问（105）') { throw error; }
+      throw new Error('已登录，读取 Audio Station 信息失败');
     }
     return { accessToken: sid, userId: '', userName: username };
   }

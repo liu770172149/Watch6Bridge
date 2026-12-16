@@ -115,6 +115,23 @@ export function pageTarget(id: string): CatalogPage {
 export function nextPageId(parent: string, offset: number): string {
   return 'as:page:' + offset + ':' + encodeURIComponent(parent);
 }
+export function sessionHeaders(sid: string, token: string): Record<string, string> {
+  if (!/^[A-Za-z0-9._~+%=\/-]+$/.test(sid) || !/^[A-Za-z0-9._~+%=\/-]*$/.test(token)) {
+    throw new Error('Invalid session header');
+  }
+  const headers: Record<string, string> = {};
+  headers['Cookie'] = 'id=' + sid;
+  if (token.length > 0) { headers['X-SYNO-TOKEN'] = token; }
+  return headers;
+}
+
+export function loginMessage(message: string): string {
+  const safe: string[] = [errorText(400), errorText(401), errorText(403), errorText(404),
+    'DSM 连接失败，请检查网络', '已登录，Audio Station 拒绝访问（105）',
+    '已登录，读取 Audio Station 信息失败'];
+  return safe.includes(message) ? message : 'DSM 登录未完成，请检查连接及账号';
+}
+
 export function mediaRequest(server: string, api: DiscoveredApi, id: string, sid: string,
   synoToken: string, mp3: boolean, cover: boolean): StreamRequest {
   if (id.length === 0 || sid.length === 0) { throw new Error('Missing Audio Station session'); }
@@ -123,12 +140,10 @@ export function mediaRequest(server: string, api: DiscoveredApi, id: string, sid
   const method: string = cover ? 'getsongcover' : (mp3 ? 'transcode' : 'stream');
   const extra: Record<string, string> = {};
   extra['id'] = id;
-  extra['_sid'] = sid;
   if (cover) { extra['library'] = 'all'; }
   if (mp3 && !cover) { extra['format'] = 'mp3'; }
-  if (synoToken.length > 0) { extra['SynoToken'] = synoToken; }
   let url: string = apiUrl(server, api, version);
   if (mp3 && !cover) { url += '/0.mp3'; }
   return { url: url + '?' + encodeParams(requestParams(name, api, version, method, extra)),
-    headers: {}, offsetMs: 0 };
+    headers: sessionHeaders(sid, synoToken), offsetMs: 0 };
 }
