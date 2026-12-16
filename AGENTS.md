@@ -6,11 +6,17 @@
 - 若仓库根目录有 `.codegraph/`，定位或理解代码前先用 `codegraph explore "文件名或符号"` 或 codegraph_explore。未索引时直接检查源码，无须创建索引。
 - 默认用中文沟通。把已实现、已验证和待验证分开记录。每次完成里程碑后更新进度、测试结果与下一步，保持计划中勾选状态一致。
 
-## 产品边界
+## 当前工作线：WATCH 6 音乐（dev/watch-music）
+
+- 优先 Jellyfin → Audio Station（DSM 7.1.1-42962 / 套件 7.0.3）→ Navidrome。只开发独立手表应用，暂停 Android、活动同步及其他业务。
+- 先读 [音乐开发计划](doc/WATCH_MUSIC_PLAN.md) 与 [HAP 构建预研](doc/WATCH_HAP_BUILD.md)。以下历史手机伴侣规则仅适用于暂停工作线。
+- 只改 watch/、相关文档及明确授权的手表 CI。保持 code/fintune/、android/、main 不变。公开仓库不得提交真实账号、服务器地址、SID、Token 或签名材料。
+
+## 产品边界（历史手机伴侣工作线）
 
 手机没有 Root，使用者已安装 Shizuku、Dhizuku，但首版必须在缺少两者时正常运行。保留原版华为运动健康，不依赖 LSPosed、私有接口或修改宿主。目标是真机 WATCH 6，手表前台展示应用内卡片。不得将 FinTune 的音频后台模式用于普通数据同步。
 
-- 自研代码按计划放入 `android/`、`watch/`、`protocol/` 和 `simulator/`。未创建的目录按里程碑新增，禁止把参考项目当成自研应用直接发布。
+- 自研代码按计划放入 `android/`、`watch/`、`protocol/` 和 `simulator/`。未创建的目录按里程碑新增，音乐工作线可按原许可迁移参考实现至 watch/，保留来源并使用独立包名；禁止直接发布原始参考快照。
 - `code/fintune/` 是固定参考快照。未经明确要求不修改、不执行批量格式化、不覆盖原许可证。需要编译参考代码时使用独立副本。参考边界见[源码导读](doc/REFERENCE.md)。
 - 手机先按白名单筛选，再生成允许的业务字段。拒绝原始通知、取餐码、验证码和凭据进入传输、日志、测试样例或 Git。无法安全解析时丢弃相应内容。
 

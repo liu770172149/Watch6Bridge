@@ -1,4 +1,6 @@
-# Watch6Bridge 第一版开发计划（v0.1.0）
+# Watch6Bridge 第一版开发计划（v0.1.0，历史活动同步工作线）
+
+> 当前暂停此计划。WATCH 6 独立音乐开发见 [WATCH_MUSIC_PLAN.md](WATCH_MUSIC_PLAN.md)。
 
 ## 一、项目目标
 

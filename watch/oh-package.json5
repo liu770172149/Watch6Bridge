@@ -1,6 +1,8 @@
 {
   "modelVersion": "5.0.0",
-  "description": "Watch6Bridge M0",
-  "dependencies": {},
-  "devDependencies": {}
+  "description": "Please describe the basic information.",
+  "dependencies": {
+  },
+  "devDependencies": {
+  }
 }

@@ -1,8 +1,10 @@
 # 新电脑开发环境
 
+当前音乐工作线使用 dev/watch-music；见 [WATCH_HAP_BUILD.md](WATCH_HAP_BUILD.md) 和 [watch/README.md](../watch/README.md)。下方手机联调内容为历史计划。
+
 ## 1. 获取并核对仓库
 
-使用有权访问私有仓库的 GitHub 账号完成 Git 身份验证。以下命令适用于新工作目录。已有克隆时先检查本地改动，不要覆盖。
+当前仓库为公开仓库。写入需要有权限的 GitHub 账号。以下命令适用于新工作目录。已有克隆时先检查本地改动，不要覆盖。
 
 ```sh
 git clone https://github.com/liu770172149/Watch6Bridge.git

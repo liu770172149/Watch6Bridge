@@ -2,11 +2,19 @@
   "string": [
     {
       "name": "app_name",
-      "value": "Watch6Bridge"
+      "value": "Watch6Bridge Music"
     },
     {
       "name": "module_desc",
-      "value": "Watch6Bridge M0"
+      "value": "WATCH 6 independent music player"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Music player"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Watch6Bridge Music"
     }
   ]
 }
