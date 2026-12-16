@@ -1,4 +1,4 @@
-﻿# Watch6Bridge 第一版开发计划（v0.1.0）
+# Watch6Bridge 第一版开发计划（v0.1.0）
 
 ## 一、项目目标
 
@@ -61,10 +61,12 @@ flowchart TD
 
 Shizuku 和 Dhizuku 仅作为可选扩展，首版不依赖这两个工具。
 
-### 2.2 规划中的工程目录
+### 2.2 仓库现状与规划目录
 
 ```text
 Watch6Bridge/
+├── AGENTS.md                开发交接约定
+├── code/                    已有参考快照（fintune 和 WatchLink）
 ├── android/                 Android 手机伴侣
 │   └── app/
 ├── watch/                   HarmonyOS 手表应用
@@ -74,12 +76,18 @@ Watch6Bridge/
 ├── simulator/               开发阶段模拟数据服务
 ├── doc/
 │   ├── DEVELOPMENT_PLAN_V1.md
+│   ├── ENVIRONMENT.md
+│   ├── PROGRESS.md
+│   ├── REFERENCE.md
 │   ├── ARCHITECTURE.md
 │   ├── PROTOCOL.md
 │   └── TESTING.md
+├── .gitattributes
 ├── .gitignore
 └── README.md
 ```
+
+当前已有参考快照与开发文档。android、watch、protocol 和 simulator 目录随里程碑创建。换机请先读[环境指南](ENVIRONMENT.md)和[进度](PROGRESS.md)。
 
 ## 三、第一版功能
 
@@ -179,15 +187,25 @@ Watch6Bridge/
 
 ### M0 — 工程初始化
 
-- [ ] 初始化 GitHub 主分支。
-- [ ] 建立项目 README 和开发计划文档。
+- [x] 初始化 GitHub 主分支。
+- [x] 建立项目 README 和开发计划文档。
 - [ ] 创建 Android 和 HarmonyOS 工程。
 - [ ] 配置开发环境、签名及真机连接。
 - [ ] 验证 WATCH 6 应用安装与启动。
 
-**验收标准**为手表应用列表出现 Watch6Bridge，能够正常打开首页。
+**验收标准**为手机和 WATCH 6 的独立工程均能在真机启动首页。
 
-### M1 — 手表端界面原型
+### M1 — 局域网通信验证
+
+- [ ] 使用电脑热点或同一 Wi-Fi 建立测试环境。
+- [ ] 先验证手表访问电脑模拟服务，再通过手机最小测试端点验证局域网直连。
+- [ ] 按[协议草案](PROTOCOL.md)验证 HTTPS 证书、配对及解除绑定。
+- [ ] 实现活动创建、更新和关闭。
+- [ ] 验证断网与自动恢复。
+
+**验收标准**为手表可以直接访问手机测试端点，能够显示模拟活动，进度从 35% 更新到 80%，最后自动移除。
+
+### M2 — 手表端界面原型
 
 - [ ] 实现圆形屏幕布局。
 - [ ] 实现外卖配送卡片。
@@ -197,16 +215,6 @@ Watch6Bridge/
 - [ ] 使用本地模拟数据更新进度。
 
 **验收标准**为三类活动均能在真机正确显示，无明显裁切或遮挡。
-
-### M2 — 局域网通信验证
-
-- [ ] 使用电脑热点或同一 Wi-Fi 建立测试环境。
-- [ ] 通过模拟服务验证手表联网能力。
-- [ ] 实现加密通信与配对。
-- [ ] 实现活动创建、更新和关闭。
-- [ ] 验证断网与自动恢复。
-
-**验收标准**为手表能够显示模拟活动，进度从 35% 更新到 80%，最后自动移除。
 
 ### M3 — Android 手机伴侣
 
@@ -281,13 +289,4 @@ Watch6Bridge/
 - Android 官方文档 [NotificationListenerService](https://developer.android.com/reference/android/service/notification/NotificationListenerService)
 - 华为开发者文档 [Wear Engine](https://developer.huawei.com/consumer/cn/hms/huawei-wearengine/)
 
-首次文档提交计划在 main 分支包含以下文件。
-
-```text
-Watch6Bridge/
-├── README.md
-└── doc/
-    └── DEVELOPMENT_PLAN_V1.md
-```
-
-建议提交信息为 `docs: 添加 Watch6Bridge 第一版开发计划与项目介绍`。首次文档交付不包含应用代码。
+两个项目的参考快照均已收录在 code/ 下。详见[参考源码导读](REFERENCE.md)。后续实施以[架构说明](ARCHITECTURE.md)、[通信协议草案](PROTOCOL.md)和[验收清单](TESTING.md)为依据。同步更新[进度](PROGRESS.md)，分别记录模拟结果和真机结果。

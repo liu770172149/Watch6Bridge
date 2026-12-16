@@ -1,0 +1,12 @@
+# Apply LF to project sources without normalizing the reference snapshots.
+/README.md text eol=lf
+/AGENTS.md text eol=lf
+doc/*.md text eol=lf
+android/** text=auto eol=lf
+watch/** text=auto eol=lf
+protocol/** text=auto eol=lf
+simulator/** text=auto eol=lf
+*.bat text eol=crlf
+*.png binary
+*.jar binary
+code/** !text !eol
