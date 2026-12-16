@@ -105,8 +105,12 @@ export class SynologyClient {
   }
   async authenticateByName(username: string, password: string, otp: string = ''): Promise<AuthResult> {
     const d = await this.discover();
-    const params: Record<string, string> = { account: username, passwd: password,
-      session: 'AudioStation', format: 'sid', enable_syno_token: 'yes' };
+    const params: Record<string, string> = {};
+    params['account'] = username;
+    params['passwd'] = password;
+    params['session'] = 'AudioStation';
+    params['format'] = 'sid';
+    params['enable_syno_token'] = 'yes';
     if (otp.length > 0) { params['otp_code'] = otp; }
     const r = await this.call(d, AUTH, 6, 'login', params);
     const sid: string = r.data?.sid ?? '';
@@ -128,7 +132,9 @@ export class SynologyClient {
     if (session === null || session.server !== this.serverUrl || session.sid !== this.token) { return; }
     SynologyClient.session = null;
     this.token = '';
-    const params: Record<string, string> = { session: 'AudioStation', _sid: session.sid };
+    const params: Record<string, string> = {};
+    params['session'] = 'AudioStation';
+    params['_sid'] = session.sid;
     if (session.synoToken.length > 0) { params['SynoToken'] = session.synoToken; }
     try { await this.call(session.discovery, AUTH, 6, 'logout', params); } catch (error) {}
   }
@@ -147,9 +153,13 @@ export class SynologyClient {
   async getItems(_userId: string, parentId: string, sortBy: string, ascending: boolean): Promise<MediaItem[]> {
     const page: CatalogPage = pageTarget(parentId);
     const songs: boolean = page.parent === 'as:songs';
-    const extra: Record<string, string> = { library: 'all', additional: 'song_tag,song_audio',
-      offset: String(page.offset), limit: String(PAGE_SIZE), sort_by: songs && sortBy === 'AlbumArtist' ? 'artist' : 'title',
-      sort_direction: ascending ? 'ASC' : 'DESC' };
+    const extra: Record<string, string> = {};
+    extra['library'] = 'all';
+    extra['additional'] = 'song_tag,song_audio';
+    extra['offset'] = String(page.offset);
+    extra['limit'] = String(PAGE_SIZE);
+    extra['sort_by'] = songs && sortBy === 'AlbumArtist' ? 'artist' : 'title';
+    extra['sort_direction'] = ascending ? 'ASC' : 'DESC';
     if (!songs && page.parent !== 'as:folders') { extra['id'] = page.parent; }
     const data = await this.authed(songs ? SONG : FOLDER, songs ? 3 : 2, 'list', extra);
     const rows: SynoItem[] = (songs ? data.songs : data.items) ?? [];
@@ -178,7 +188,9 @@ export class SynologyClient {
     return mediaRequest(s.server, readApi(s.discovery, COVER), id, s.sid, s.synoToken, false, true);
   }
   async getLyrics(id: string): Promise<string> {
-    try { return (await this.authed(LYRICS, 2, 'getlyrics', { id: id })).lyrics ?? ''; }
+    const extra: Record<string, string> = {};
+    extra['id'] = id;
+    try { return (await this.authed(LYRICS, 2, 'getlyrics', extra)).lyrics ?? ''; }
     catch (error) { return ''; }
   }
 }

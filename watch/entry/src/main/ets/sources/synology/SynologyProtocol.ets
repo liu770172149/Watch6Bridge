@@ -55,7 +55,10 @@ export function encodeParams(params: Record<string, string>): string {
 }
 export function requestParams(name: string, api: DiscoveredApi, version: number, method: string,
   extra: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = { api: name, version: String(version), method: method };
+  const out: Record<string, string> = {};
+  out['api'] = name;
+  out['version'] = String(version);
+  out['method'] = method;
   for (const key of Object.keys(extra)) {
     if (key === 'api' || key === 'version' || key === 'method') { throw new Error('Reserved DSM parameter'); }
     out[key] = api.requestFormat === 'JSON' && key !== '_sid' && key !== 'SynoToken' ?
@@ -102,7 +105,9 @@ export function mediaRequest(server: string, api: DiscoveredApi, id: string, sid
   const version: number = versionFor(api, cover ? 1 : 2);
   const name: string = cover ? 'SYNO.AudioStation.Cover' : 'SYNO.AudioStation.Stream';
   const method: string = cover ? 'getsongcover' : (mp3 ? 'transcode' : 'stream');
-  const extra: Record<string, string> = { id: id, _sid: sid };
+  const extra: Record<string, string> = {};
+  extra['id'] = id;
+  extra['_sid'] = sid;
   if (cover) { extra['library'] = 'all'; }
   if (mp3 && !cover) { extra['format'] = 'mp3'; }
   if (synoToken.length > 0) { extra['SynoToken'] = synoToken; }
