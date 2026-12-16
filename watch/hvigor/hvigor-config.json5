@@ -3,5 +3,6 @@
   "execution": {},
   "logging": {},
   "debugging": {},
-  "nodeOptions": {}
+  "nodeOptions": {},
+  "dependencies": {}
 }
