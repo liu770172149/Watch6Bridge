@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build:
     # The first release reuses the already verified APK; subsequent pushes build normally.
-    if: github.ref == 'refs/heads/dev/m0-bootstrap' && (github.event_name != 'push' || github.event.before != 'a65b438d222e36198b6b872ac9f4ee21ba6f2e93')
+    if: github.ref == 'refs/heads/dev/m0-bootstrap' && (github.event_name != 'push' || github.event.before != 'b641d8a5016b6bae0b2cd9805f1621fbc585cd8e')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -79,7 +79,7 @@ jobs:
 
   publish:
     needs: build
-    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/dev/m0-bootstrap' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && github.event_name == 'push' && github.event.before == 'a65b438d222e36198b6b872ac9f4ee21ba6f2e93')) }}
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/dev/m0-bootstrap' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && github.event_name == 'push' && github.event.before == 'b641d8a5016b6bae0b2cd9805f1621fbc585cd8e')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
