@@ -2,7 +2,11 @@
 
 在未 Root 的 Android 手机上收集用户选定的配送和导航通知，并将结构化状态和手机自建任务同步到 HUAWEI WATCH 6 的独立应用。首版要求两台设备位于可互访的局域网，手表应用在前台运行。
 
-**项目处于 M0。** 当前仓库提供开发文档、两套参考源码以及 Android 和 HarmonyOS 的 M0 最小工程。双端尚未编译和真机安装，模拟服务尚未创建，暂无经验证的 APK 或 HAP。目标手机为一加 12 / ColorOS 16。
+**项目处于 M0。** 当前仓库提供开发文档、两套参考源码以及 Android 和 HarmonyOS 的 M0 最小工程。Android Debug APK 已通过云端构建、单测及签名验证；WATCH 6 尚未编译，双端真机安装尚未验收，模拟服务尚未创建。目标手机为一加 12 / ColorOS 16。
+
+## Android APK 下载
+
+[GitHub Releases](https://github.com/liu770172149/Watch6Bridge/releases) 提供通过云端构建的 Android Debug 预发布包（自动发布，首次发布状态以页面为准）。
 
 ## 换电脑后从这里开始
 

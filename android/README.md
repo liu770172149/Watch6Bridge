@@ -2,7 +2,7 @@
 
 目标手机：一加 12，ColorOS 16（用户提供；实际 Android API/固件以手机页面为准）。
 构建候选：AGP 8.13.2、Gradle 8.13、JDK 17、Kotlin 2.2.21、SDK 36。
-此工程尚未编译，不包含 HTTPS 服务或业务解析器。
+已在 GitHub Actions 完成首次 Debug APK 编译、单测与签名校验；真机未验收。不包含 HTTPS 服务或业务解析器。
 
 1. 使用 Android Studio 打开本目录，安装 Android SDK 36，选择 JDK 17。
 2. 已提交 Gradle 官方 8.13 Wrapper（脚本、JAR、分发包 SHA-256）；无需预装 Gradle。首次构建会下载 Gradle 8.13。详见 `gradle/wrapper/README.md`。
@@ -20,3 +20,7 @@ ColorOS 16 的通知授权、锁屏、后台调度和通知可见性均需真机
 在 `dev/m0-bootstrap` 分支修改 `android/**` 或 `.github/workflows/android-build.yml` 时自动触发 [Android Debug APK](https://github.com/liu770172149/Watch6Bridge/actions/workflows/android-build.yml)。构建执行单元测试、APK 签名验证和 SHA-256 校验文件生成。成功后从对应 Run 的 Artifacts 下载 `Watch6Bridge-debug-<commit SHA>` ZIP，解压 APK 和 SHA256SUMS.txt。产物保留 14 天。
 
 当前仅在开发分支配置，手动 Run workflow 按钮可能要求默认分支包含工作流；可通过正常开发分支提交自动触发。不合并 main。云端 Debug APK 使用 runner 临时调试签名，不保证不同构建间可覆盖安装；若签名不同，应先备份必要数据再卸载旧调试包。真机验收仍需一加 12 / ColorOS 16。
+
+## 自动发布 APK
+
+成功构建后自动创建 [GitHub Releases](https://github.com/liu770172149/Watch6Bridge/releases) 开发预发布，直接提供 `Watch6Bridge-debug.apk` 与 `SHA256SUMS.txt`，不必下载 ZIP。每次使用唯一标签并指向实际构建提交，不覆盖历史版本、不标记为正式最新版本。首次发布复用已经验证的构建 49737048913，之后 Android 或工作流变更自动重新构建。发布步骤只有在构建通过或首轮已验证产物复用条件满足时运行。仓库仍为私有。
