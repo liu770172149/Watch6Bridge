@@ -294,7 +294,39 @@ export class PlayerModel {
             this.requestPlay(this.queue, this.index, target, true, true);
             return;
           }
-          this.errorMsg = '�^m�G����ƭyߔ回 -1，不能用作断点；记录已知的最大有效进度
+          this.errorMsg = '此音频流不支持断点跳转，将从实际位置播放';
+        }
+        p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
+      }
+    });
+/** 系统每约 100ms 上报一次播放进度；按 500ms 阈值节流后再写入 @Observed 字段，
+     * 避免 10Hz 的状态通知触发全 UI 重渲染（手表功耗敏感） */
+    p.on('timeUpdate', (t: number): void => {
+      if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
+      const pos: number = t >= 0 ? t + this.timeOffset : t;
+      if (pos >= 0 && Math.abs(pos - this.positionMs) >= 500) {
+        this.positionMs = pos;
+      }
+    });
+    this.queue = tracks;
+    this.index = index;
+    this.persistNow();
+    this.resuming = false;
+    this.trackName = t.name;
+    this.artistName = t.artist;
+    this.currentId = t.id;
+    this.positionMs = resumeFrom > 0 ? resumeFrom : 0;
+    this.durationMs = 0;
+    this.isPlaying = false;
+    this.ticker = setInterval(() => {
+      if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
+      const cur: media.AVPlayer | null = this.avPlayer;
+      if (cur !== null) {
+        const raw: number = cur.currentTime;
+        // StartTimeTicks 兜底起流后引擎时间轴从 0 计，加偏移还原真实进度
+        if (raw >= 0) { this.positionMs = raw + this.timeOffset; }
+      }
+      // currentTime 在卡顿/缓冲瞬间可能返回 -1，不能用作断点；记录已知的最大有效进度
       if (!this.resuming && this.positionMs >= 0) {
         this.lastGoodPos = this.positionMs;
       }
