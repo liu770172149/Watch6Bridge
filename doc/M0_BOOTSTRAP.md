@@ -54,3 +54,7 @@
 3. 观察距离变化、重复事件与状态变化计数，结束导航后确认卡片消失；等待 30 秒无通知时旧指令隐藏但不等于导航结束。
 4. 取消勾选、停止诊断或撤销通知权限，确认清除卡片及计数。非高德来源仍只统计字段存在性。
 5. 单元测试为合成样例，不能替代上述真机行为。未使用 UMS 私有接口，未发送任何网络请求。
+
+## v0.1.1-dev 云端结果
+
+- 2026-12-16：v0.1.1-dev 源码 `3063d61` 的 [GitHub Actions 49741008128](https://github.com/liu770172149/Watch6Bridge/actions/runs/49741008128) build 和 publish 均 success，日志确认单元测试任务通过、BUILD SUCCESSFUL、v2 APK 签名及 SHA-256 校验。已发布 [android-dev-7.1-3063d61b](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-7.1-3063d61b)，APK 26040927 字节，SHA-256 `987c9b060adf4b59036d454ebba4376e5600da038e3dd2690394449ac1f5afd8`。新增 16 项测试方法，原有 3 项保留；未做新版真机验证。
