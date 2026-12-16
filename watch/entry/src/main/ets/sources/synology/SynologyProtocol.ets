@@ -3,7 +3,7 @@ import { StreamRequest } from '../MusicSourceProvider';
 
 export interface SynoTag { artist?: string; album_artist?: string; }
 export interface SynoAudio { duration?: number; }
-export interface SynoAdditional { song_tag?: SynoTag; song_audio?: SynoAudio; }
+export interface SynoAdditional { song_tag?: SynoTag; song_audio?: SynoAudio; song_id?: string; }
 export interface SynoItem {
   id?: string;
   title?: string;
@@ -77,15 +77,31 @@ export function errorText(code: number): string {
   if (expiredCode(code)) { return 'DSM 会话失效，请重新登录'; }
   return 'DSM 请求失败（' + code + '）';
 }
-export function mapItem(item: SynoItem): CatalogItem | null {
-  const id: string = item.id ?? '';
-  if (id.length === 0 || id.startsWith('as:') || (item.type !== 'folder' && item.type !== 'file')) {
+export function mapItem(item: SynoItem, songList: boolean = false): CatalogItem | null {
+  if (item === null || typeof item !== 'object') { return null; }
+  const folder: boolean = !songList && item.type === 'folder';
+  const song: boolean = item.type === 'file' || (songList && item.type === undefined);
+  const id: string = folder ? (item.id ?? '') : (item.additional?.song_id ?? item.id ?? '');
+  if (typeof id !== 'string' || id.length === 0 || id.startsWith('as:') || (!folder && !song)) {
     return null;
   }
   const seconds: number = item.additional?.song_audio?.duration ?? 0;
-  return { id: id, name: item.title ?? id, type: item.type === 'folder' ? 'Folder' : 'Audio',
+  return { id: id, name: typeof item.title === 'string' ? item.title : id, type: folder ? 'Folder' : 'Audio',
     artistNames: item.additional?.song_tag?.artist ?? item.additional?.song_tag?.album_artist ?? '',
     runTimeTicks: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 10000000) : 0 };
+}
+export function catalogRows(data: SynoData, songs: boolean): SynoItem[] {
+  const rows: SynoItem[] | undefined = songs ? (data.songs ?? data.items) : data.items;
+  if (!Array.isArray(rows)) { throw new Error('DSM catalog response invalid'); }
+  return rows;
+}
+export function catalogNext(data: SynoData, requested: number, count: number, limit: number): number {
+  if (data.offset !== undefined && data.offset !== requested) { throw new Error('DSM pagination offset mismatch'); }
+  if (count < 0 || count > limit) { throw new Error('DSM pagination size invalid'); }
+  const next: number = requested + count;
+  if (count === 0) { return -1; }
+  if (typeof data.total === 'number' && Number.isFinite(data.total)) { return next < data.total ? next : -1; }
+  return count === limit ? next : -1;
 }
 export function pageTarget(id: string): CatalogPage {
   if (!id.startsWith('as:page:')) { return { parent: id, offset: 0 }; }

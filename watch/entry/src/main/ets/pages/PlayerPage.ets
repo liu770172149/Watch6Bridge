@@ -37,6 +37,7 @@ struct PlayerPage {
   private lastTrackId: string = '';
   private coverEpoch: number = 0;
   private coverLoading: boolean = false;
+  private coverRequest: http.HttpRequest | null = null;
   private visible: boolean = false;
   private playlistScroller: Scroller = new Scroller();
 
@@ -45,11 +46,11 @@ struct PlayerPage {
     this.lastTrackId = '';
     this.startUiTicker();
     this.audioMgr.getVolume(audio.AudioVolumeType.MEDIA).then((v: number): void => {
-      this.crownVol = v;
-    });
+      if (this.visible) { this.crownVol = v; }
+    }).catch((): void => {});
     this.audioMgr.getMaxVolume(audio.AudioVolumeType.MEDIA).then((m: number): void => {
-      this.crownMaxVol = m;
-    });
+      if (this.visible) { this.crownMaxVol = m; }
+    }).catch((): void => {});
     this.retryFocus('playerPageRoot', [200, 600, 1200]);
   }
 
@@ -57,6 +58,7 @@ struct PlayerPage {
     this.visible = false;
     this.coverEpoch += 1;
     this.coverLoading = false;
+    this.cancelCoverRequest();
     this.releaseCover();
     this.stopUiTicker();
     if (this.volHideTimer >= 0) {
@@ -66,6 +68,7 @@ struct PlayerPage {
   }
 
   private reqFocus(id: string): void {
+    if (!this.visible) { return; }
     try {
       const ok: boolean = focusControl.requestFocus(id);
       hilog.info(0x0001, 'FinTune', 'reqFocus %{public}s -> %{public}s', id, `${ok}`);
@@ -95,6 +98,7 @@ struct PlayerPage {
         this.coverRetry = 0;
         this.coverEpoch += 1;
         this.coverLoading = false;
+        this.cancelCoverRequest();
         this.releaseCover();
       }
       if (!this.coverLoading && this.coverPixelMap === null && !this.coverFail) {
@@ -115,6 +119,12 @@ struct PlayerPage {
 
 /** 带认证头下载封面并转为 PixelMap（Image 组件无法携带自定义请求头，Jellyfin 12 起必须头认证）。
    * 切歌时由 uiTicker 触发；失败重试 2 次后显示占位图标 */
+  private cancelCoverRequest(): void {
+    const req = this.coverRequest;
+    this.coverRequest = null;
+    if (req !== null) { try { req.destroy(); } catch (error) {} }
+  }
+
   private releaseCover(): void {
     const old = this.coverPixelMap;
     this.coverPixelMap = null;
@@ -128,6 +138,7 @@ struct PlayerPage {
     const trackId: string = this.player.currentId;
     this.coverLoading = true;
     const req: http.HttpRequest = http.createHttp();
+    this.coverRequest = req;
     let source: image.ImageSource | null = null;
     try {
       const client = new MusicClient(this.serverUrl);
@@ -141,10 +152,10 @@ struct PlayerPage {
         readTimeout: 10000,
         expectDataType: http.HttpDataType.ARRAY_BUFFER
       });
-      if (resp.responseCode < 200 || resp.responseCode >= 300) { throw new Error('Cover unavailable'); }
+      if (resp.responseCode < 200 || resp.responseCode >= 300 || (resp.result as ArrayBuffer).byteLength > 4 * 1024 * 1024) { throw new Error('Cover unavailable'); }
       if (this.coverEpoch !== epoch || !this.visible || this.player.currentId !== trackId) { return; }
       source = image.createImageSource(resp.result as ArrayBuffer);
-      const pm: image.PixelMap = await source.createPixelMap();
+      const pm: image.PixelMap = await source.createPixelMap({ desiredSize: { width: 300, height: 300 } });
       if (this.coverEpoch !== epoch || !this.visible || this.player.currentId !== trackId) {
         await pm.release();
         return;
@@ -157,7 +168,7 @@ struct PlayerPage {
         this.coverFail = this.coverRetry >= 3;
       }
     } finally {
-      req.destroy();
+      if (this.coverRequest === req) { this.coverRequest = null; req.destroy(); }
       if (source !== null) { try { await source.release(); } catch (error) {} }
       if (this.coverEpoch === epoch) { this.coverLoading = false; }
     }
@@ -200,7 +211,7 @@ struct PlayerPage {
 
   private setVolume(v: number): void {
     this.volumeVal = v;
-    this.audioMgr.setVolume(audio.AudioVolumeType.MEDIA, Math.round(v));
+    this.audioMgr.setVolume(audio.AudioVolumeType.MEDIA, Math.round(v)).catch((): void => { this.volumeOpen = false; });
   }
 
 /** 表冠调音量一步：更新系统音量、同步音量条数值、弹出音量面板并重置 2s 自动隐藏计时 */
@@ -215,7 +226,7 @@ struct PlayerPage {
     this.crownVol = nv;
     this.volumeVal = nv;
     this.volumeMax = this.crownMaxVol;
-    this.audioMgr.setVolume(audio.AudioVolumeType.MEDIA, nv);
+    this.audioMgr.setVolume(audio.AudioVolumeType.MEDIA, nv).catch((): void => { this.crownVol = -1; this.volumeOpen = false; });
     this.volumeOpen = true;
     if (this.volHideTimer >= 0) {
       clearTimeout(this.volHideTimer);

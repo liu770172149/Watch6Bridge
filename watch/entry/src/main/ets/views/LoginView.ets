@@ -1,4 +1,4 @@
-/** 账密登录页：Jellyfin AuthenticateByName，返回的 access token 自动持久化。 */
+/** 账密登录页：Jellyfin AuthenticateByName，认证凭证仅内存保存。 */
 import { AuthResult } from '../common/JellyfinClient';
 import { MusicClient } from '../common/MusicClient';
 
@@ -8,6 +8,9 @@ export struct LoginView {
   source: string = 'jellyfin';
   onBack: () => void = () => {};
   onEdit: () => void = () => {};
+  private visible: boolean = false;
+  aboutToAppear(): void { this.visible = true; }
+  aboutToDisappear(): void { this.visible = false; this.password = ''; this.otp = ''; }
   @State otp: string = '';
   @State username: string = '';
   @State password: string = '';
@@ -18,6 +21,7 @@ export struct LoginView {
 
 /** 账密登录：Jellyfin AuthenticateByName 换 access token，成功回调上层保存并进入曲库 */
   private async doLogin(): Promise<void> {
+    if (this.loggingIn || !this.visible) { return; }
     if (this.username.trim().length === 0) {
       this.errorMsg = '请输入用户名';
       return;
@@ -30,6 +34,7 @@ export struct LoginView {
       this.password = '';
       this.otp = '';
       this.loggingIn = false;
+      if (!this.visible) { client.setToken(auth.accessToken); await client.logout(); return; }
       this.onDone(auth);
     } catch (error) {
       this.password = '';

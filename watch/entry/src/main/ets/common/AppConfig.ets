@@ -6,6 +6,7 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { sanitizeQueue, wrapQueue, unwrapQueue } from './QueueState';
 
 function storeName(): string {
   return AppStorage.get<string>('musicSource') === 'audio_station' ? 'watch6bridge_synology_config' : 'watch6bridge_jellyfin_config';
@@ -22,6 +23,9 @@ const KEY_DEVICE_ID: string = 'device_id';
 const KEY_PLAY_STATE: string = 'play_state';
 
 export class AppConfig {
+  private static queueWrites: Promise<void> = Promise.resolve();
+  private static memoryQueue: string = '';
+  private static memorySession: string = '';
 /** 读取全部配置项（服务器/令牌/用户） */
   static async load(ctx: common.Context): Promise<Record<string, string>> {
     const prefs = await preferences.getPreferences(ctx, storeName());
@@ -80,7 +84,7 @@ export class AppConfig {
     const prefs = await preferences.getPreferences(ctx, storeName());
     const raw: string = await prefs.get(KEY_BITRATE, '128000') as string;
     const n: number = Number(raw);
-    return n > 0 ? n : 128000;
+    return Number.isFinite(n) && n >= 32000 && n <= 320000 ? n : 128000;
   }
 
   /** 持久化转码格式（mp3 / aac） */
@@ -124,19 +128,52 @@ export class AppConfig {
 
 /** 持久化播放状态：JSON 字符串含 浏览路径 path / 播放队列 queue / 下标 index，用于重启恢复续播与层级定位 */
   static async savePlayState(ctx: common.Context, json: string): Promise<void> {
-    const prefs = await preferences.getPreferences(ctx, storeName());
-    await prefs.put(KEY_PLAY_STATE, json);
-    await prefs.flush();
+    const name: string = storeName();
+    const token: string = AppStorage.get<string>('accessToken') ?? '';
+    const server: string = AppStorage.get<string>('serverUrl') ?? '';
+    const user: string = AppStorage.get<string>('userId') ?? '';
+    if (token.length === 0) { return; }
+    const payload: string = sanitizeQueue(json);
+    if (name === 'watch6bridge_synology_config') {
+      AppConfig.memorySession = token;
+      AppConfig.memoryQueue = payload;
+      return;
+    }
+    const wrapped: string = wrapQueue(server, user, payload);
+    AppConfig.queueWrites = AppConfig.queueWrites.then(async (): Promise<void> => {
+      if (token !== AppStorage.get<string>('accessToken') || name !== storeName()) { return; }
+      const prefs = await preferences.getPreferences(ctx, name);
+      if (token !== AppStorage.get<string>('accessToken') || name !== storeName()) { return; }
+      await prefs.put(KEY_PLAY_STATE, wrapped);
+      await prefs.flush();
+    }).catch((): void => {});
+    await AppConfig.queueWrites;
   }
 
   static async loadPlayState(ctx: common.Context): Promise<string> {
-    const prefs = await preferences.getPreferences(ctx, storeName());
-    return await prefs.get(KEY_PLAY_STATE, '') as string;
+    const name: string = storeName();
+    const token: string = AppStorage.get<string>('accessToken') ?? '';
+    const server: string = AppStorage.get<string>('serverUrl') ?? '';
+    const user: string = AppStorage.get<string>('userId') ?? '';
+    if (token.length === 0) { return ''; }
+    if (name === 'watch6bridge_synology_config') {
+      return AppConfig.memorySession === token ? AppConfig.memoryQueue : '';
+    }
+    await AppConfig.queueWrites;
+    const prefs = await preferences.getPreferences(ctx, name);
+    const raw: string = await prefs.get(KEY_PLAY_STATE, '') as string;
+    if (token !== AppStorage.get<string>('accessToken') || name !== storeName()) { return ''; }
+    return unwrapQueue(server, user, raw);
   }
 
 /** 退出登录：清凭证但保留服务器地址 */
   static async clearAuth(ctx: common.Context): Promise<void> {
-    const prefs = await preferences.getPreferences(ctx, storeName());
+    const name: string = storeName();
+    AppConfig.memorySession = '';
+    AppConfig.memoryQueue = '';
+    await AppConfig.queueWrites;
+    const prefs = await preferences.getPreferences(ctx, name);
+    await prefs.delete(KEY_PLAY_STATE);
     await prefs.delete(KEY_ACCESS_TOKEN);
     await prefs.delete(KEY_USER_ID);
     await prefs.delete(KEY_USER_NAME);

@@ -4,7 +4,7 @@ import { AuthResult, SystemInfo, LibraryView, MediaItem } from '../../common/Jel
 import { normalizeServer, StreamRequest } from '../MusicSourceProvider';
 import { apiUrl, discoveryUrl, readApi, DiscoveryResponse, DiscoveredApi } from './SynologyApiDiscovery';
 import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, CatalogItem,
-  CatalogPage, pageTarget, nextPageId, mediaRequest, SynoData, SynoResponse, SynoItem } from './SynologyProtocol';
+  CatalogPage, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext, SynoData, SynoResponse, SynoItem } from './SynologyProtocol';
 
 const AUTH: string = 'SYNO.API.Auth';
 const INFO: string = 'SYNO.AudioStation.Info';
@@ -49,7 +49,8 @@ export class SynologyClient {
       });
       if (res.responseCode < 200 || res.responseCode >= 300) { throw new Error('DSM HTTP 请求失败'); }
       return res.result as string;
-    } finally { req.destroy(); }
+    } catch (error) { throw new Error('DSM HTTP 请求失败'); }
+    finally { req.destroy(); }
   }
   private async discover(): Promise<DiscoveryResponse> {
     await NetBinder.bindBest(this.serverUrl);
@@ -91,7 +92,7 @@ export class SynologyClient {
     extra['_sid'] = session.sid;
     if (session.synoToken.length > 0) { extra['SynoToken'] = session.synoToken; }
     const r = await this.call(session.discovery, name, version, method, extra);
-    if (!r.success) {
+    if (r.success !== true) {
       const code: number = r.error?.code ?? 0;
       if (expiredCode(code)) { SynologyClient.signalExpired(session); }
       throw new Error(errorText(code));
@@ -114,13 +115,14 @@ export class SynologyClient {
     if (otp.length > 0) { params['otp_code'] = otp; }
     const r = await this.call(d, AUTH, 6, 'login', params);
     const sid: string = r.data?.sid ?? '';
-    if (!r.success || sid.length === 0) { throw new Error(errorText(r.error?.code ?? 0)); }
+    if (r.success !== true || typeof sid !== 'string' || sid.length === 0) { throw new Error(errorText(r.error?.code ?? 0)); }
     const session = new SynologySession(this.serverUrl, sid, r.data?.synotoken ?? '', d);
     SynologyClient.session = session;
     this.token = sid;
     try {
       const info = await this.authed(INFO, 6, 'getinfo', {});
-      session.mp3 = (info.transcode_capability ?? []).indexOf('mp3') >= 0;
+      session.mp3 = Array.isArray(info.transcode_capability) && info.transcode_capability.indexOf('mp3') >= 0;
+      AppStorage.setOrCreate('synologyMp3', session.mp3);
     } catch (error) {
       await this.logout();
       throw new Error('无法访问 Audio Station，请检查应用权限');
@@ -131,6 +133,7 @@ export class SynologyClient {
     const session = SynologyClient.session;
     if (session === null || session.server !== this.serverUrl || session.sid !== this.token) { return; }
     SynologyClient.session = null;
+    AppStorage.setOrCreate('synologyMp3', false);
     this.token = '';
     const params: Record<string, string> = {};
     params['session'] = 'AudioStation';
@@ -162,17 +165,19 @@ export class SynologyClient {
     extra['sort_direction'] = ascending ? 'ASC' : 'DESC';
     if (!songs && page.parent !== 'as:folders') { extra['id'] = page.parent; }
     const data = await this.authed(songs ? SONG : FOLDER, songs ? 3 : 2, 'list', extra);
-    const rows: SynoItem[] = (songs ? data.songs : data.items) ?? [];
+    const rows: SynoItem[] = catalogRows(data, songs);
+    const next: number = catalogNext(data, page.offset, rows.length, PAGE_SIZE);
+    const seen: Set<string> = new Set<string>();
     const out: MediaItem[] = [];
     for (const row of rows) {
-      const item: CatalogItem | null = mapItem(row);
-      if (item !== null) {
+      const item: CatalogItem | null = mapItem(row, songs);
+      if (item !== null && !seen.has(item.id)) {
+        seen.add(item.id);
         out.push({ id: item.id, name: item.name, type: item.type, artistNames: item.artistNames,
           runTimeTicks: item.runTimeTicks });
       }
     }
-    const next: number = page.offset + rows.length;
-    if (rows.length > 0 && next < (data.total ?? next)) {
+    if (next >= 0) {
       out.push({ id: nextPageId(page.parent, next), name: '下一页', type: 'Folder', artistNames: '', runTimeTicks: 0 });
     }
     return out;

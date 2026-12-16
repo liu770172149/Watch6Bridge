@@ -17,6 +17,7 @@ export struct MenuPanel {
   @Prop sortAsc: boolean;
   @Prop netText: string;
   @StorageProp('maxBitrate') maxBitrate: number = 128000;
+  @StorageProp('synologyMp3') synologyMp3: boolean = false;
   @StorageProp('musicSource') musicSource: string = 'jellyfin';
   @StorageProp('audioCodec') audioCodec: string = 'mp3';
   @State sortExpanded: boolean = false;
@@ -42,7 +43,7 @@ export struct MenuPanel {
     AppStorage.setOrCreate('maxBitrate', v);
     const ctx = CtxHolder.ctx;
     if (ctx !== null) {
-      AppConfig.saveBitrate(ctx, v);
+      AppConfig.saveBitrate(ctx, v).catch((): void => {});
     }
   }
 
@@ -74,7 +75,7 @@ export struct MenuPanel {
     AppStorage.setOrCreate('audioCodec', c);
     const ctx = CtxHolder.ctx;
     if (ctx !== null) {
-      AppConfig.saveCodec(ctx, c);
+      AppConfig.saveCodec(ctx, c).catch((): void => {});
     }
   }
 
@@ -173,7 +174,7 @@ export struct MenuPanel {
   private exitApp(): void {
     const ctx = CtxHolder.ctx;
     if (ctx !== null) {
-      ctx.terminateSelf();
+      ctx.terminateSelf().catch((): void => {});
     }
   }
 
@@ -253,7 +254,7 @@ export struct MenuPanel {
           Text('转码格式')
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
-          this.codecRow('MP3（兼容最好）', 'mp3')
+          if (this.musicSource === 'jellyfin' || this.synologyMp3) { this.codecRow('MP3（兼容最好）', 'mp3') }
           if (this.musicSource === 'jellyfin') { this.codecRow('AAC（同音质更小）', 'aac') }
           this.codecRow('原始（不转码）', 'raw')
           this.menuRow('返回', $r('app.media.prev_icon'), (): void => {

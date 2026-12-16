@@ -4,7 +4,10 @@ import { apiUrl, discoveryUrl, readApi, DiscoveredApi } from './sources/synology
 
 import { PlaybackIntent } from './common/PlaybackIntent';
 
-import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest } from './sources/synology/SynologyProtocol';
+import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext } from './sources/synology/SynologyProtocol';
+
+import { sanitizeQueue, wrapQueue, unwrapQueue } from './common/QueueState';
+import { mediaSeekPosition, preferredDuration, retryAllowed } from './common/PlaybackTimeline';
 
 let passed = 0;
 function equal(actual: unknown, expected: unknown): void {
@@ -105,4 +108,44 @@ equal(mediaRequest(base,{...streamApi,path:'AudioStation/cover.cgi'},'music_fixt
 equal(mediaRequest(base,streamApi,'music_fixture','fixture-session','fixture-csrf',false,false).url.includes('SynoToken=fixture-csrf'),true);
 rejects(() => mediaRequest(base,streamApi,'music_fixture','','',false,false));
 rejects(() => mediaRequest(base,{...streamApi,path:'../stream.cgi'},'music_fixture','fixture-session','',false,false));
+// Review regression fixtures.
+const legacy = JSON.stringify({path:['root'],queue:[{id:'fixture',name:'Track',artist:'Artist',url:'https://example.test/?_sid=synthetic',durationMs:20000}],index:0});
+const clean = sanitizeQueue(legacy);
+equal(clean.includes('_sid'),false);
+equal(JSON.parse(clean).queue[0].url,'');
+equal(sanitizeQueue('bad json'),'');
+equal(sanitizeQueue(JSON.stringify({path:[],queue:[],index:0})),'');
+equal(sanitizeQueue(JSON.stringify({path:[],queue:[{id:42,name:'x',artist:'x'}],index:0})),'');
+const wrapped = wrapQueue(base,'user-fixture-a',legacy);
+equal(unwrapQueue(base,'user-fixture-a',wrapped),clean);
+equal(unwrapQueue(base,'user-fixture-b',wrapped),'');
+equal(unwrapQueue('https://other.example.test','user-fixture-a',wrapped),'');
+equal(unwrapQueue(base,'user-fixture-a',legacy),'');
+equal(wrapQueue(base,'',legacy),'');
+equal(mediaSeekPosition(6000,5000,10000),1000);
+equal(mediaSeekPosition(4000,5000,10000),-1);
+equal(mediaSeekPosition(15000,5000,10000),5000);
+equal(mediaSeekPosition(-1,0,10000),-1);
+equal(mediaSeekPosition(NaN,0,10000),-1);
+equal(preferredDuration(5000,12000,7000),12000);
+equal(preferredDuration(5000,0,7000),12000);
+equal(preferredDuration(-1,0,0),0);
+equal(retryAllowed(1,2),true);
+equal(retryAllowed(2,2),false);
+equal(mapItem({id:'file_fixture',type:'file',additional:{song_id:'music_fixture'}})?.id,'music_fixture');
+equal(mapItem({id:'music_fixture',title:'track'},true)?.type,'Audio');
+equal(mapItem({id:'music_fixture',title:'track'},false),null);
+equal(catalogRows({items:[{id:'music_fixture'}]},true).length,1);
+equal(catalogRows({songs:[]},true).length,0);
+rejects(()=>catalogRows({},false));
+equal(catalogNext({total:250,offset:100},100,100,100),200);
+equal(catalogNext({total:150,offset:100},100,50,100),-1);
+equal(catalogNext({},0,100,100),100);
+equal(catalogNext({},100,2,100),-1);
+equal(catalogNext({total:500},100,0,100),-1);
+rejects(()=>catalogNext({offset:0},100,100,100));
+rejects(()=>catalogNext({},0,101,100));
+rejects(()=>normalizeServer('https://example.test:65536'));
+rejects(()=>normalizeServer('https://example.test:0'));
+equal(normalizeServer('https://[::1]:5001'),'https://[::1]:5001');
 console.log('Passed ' + passed + ' protocol/lifecycle assertions');

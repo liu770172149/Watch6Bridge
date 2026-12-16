@@ -16,3 +16,6 @@ W1 暂仅 HTTPS；证书验证不可关闭；认证保留内存，重启需登�
 Audio Station：通过 SYNO.API.Info 获取路径和版本，随后适配 SYNO.API.Auth 登录与 Audio Station Folder/Song/Stream 等接口。仅普通账号、HTTPS，处理 OTP/会话失效，禁止日志记录 SID。DSM 7.1.1 不提供 AAC 转码；先验证原始流，再验证 MP3。SynologyClient 通过动态发现及表单 POST 实现只读曲库、认证、注销和歌词，流及封面使用临时认证 URL；首版 OTP 输入支持常规 otp_code，挑战 token / Secure SignIn 尚未实现。分页 100 条，下一页进入新列表，队列仅包含当前页曲目。默认原始流，MP3 需服务端报告能力，不支持指定转码码率。完整套件构建号与接口版本仍需真机 NAS 验证。
 
 DSM 官方 https://kb.synology.com/en-global/DG/DSM_Login_Web_API_Guide/2 。业务 API 需要兼容测试。Navidrome 官方 https://www.navidrome.org/docs/developers/subsonic-api/ ，在前两音源稳定后实现。
+
+
+v0.3.1-dev 代码审查及回归：见 [WATCH_CODE_REVIEW.md](WATCH_CODE_REVIEW.md)。不得将模拟断言作为真机验收。

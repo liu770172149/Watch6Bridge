@@ -56,7 +56,7 @@ struct Index {
   private onServerDone(url: string): void {
     if (this.stage !== 'server') { return; }
     this.serverUrl = url;
-    AppConfig.saveServer(getContext(this), url);
+    AppConfig.saveServer(getContext(this), url).catch((): void => {});
     AppStorage.setOrCreate('serverUrl', url);
     this.stage = 'login';
   }
@@ -85,7 +85,7 @@ struct Index {
       await playerModel.stop();
       await AppConfig.clearAuth(getContext(this));
     } catch (error) {}
-    if (source === 'audio_station' && token.length > 0 && server.length > 0) {
+    if (token.length > 0 && server.length > 0) {
       try {
         const client = new MusicClient(server, source);
         client.setToken(token);

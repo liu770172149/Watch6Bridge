@@ -43,6 +43,8 @@ export struct BrowsePage {
   @State parentId: string = '';
   @State name: string = '';
   @State pathIds: string[] = [];
+  private visible: boolean = false;
+  private loadEpoch: number = 0;
   @State entries: MediaItem[] = [];
   @State loading: boolean = false;
   @State errorMsg: string = '';
@@ -63,9 +65,13 @@ export struct BrowsePage {
   private touchStartX: number = -1;
 
   aboutToAppear(): void {
+    this.visible = true;
   }
 
+  aboutToDisappear(): void { this.visible = false; this.loadEpoch += 1; }
+
   private reqFocus(id: string): void {
+    if (!this.visible) { return; }
     try {
       focusControl.requestFocus(id);
     } catch (error) {
@@ -83,7 +89,7 @@ export struct BrowsePage {
     }
     AppStorage.setOrCreate('sortKey', this.sortKey);
     AppStorage.setOrCreate('sortAsc', this.sortAsc);
-    AppConfig.saveSort(getContext(this), this.sortKey, this.sortAsc);
+    AppConfig.saveSort(getContext(this), this.sortKey, this.sortAsc).catch((): void => {});
     this.loadCurrent();
   }
 
@@ -123,19 +129,23 @@ export struct BrowsePage {
   }
 
   private async loadCurrent(): Promise<void> {
+    const epoch: number = ++this.loadEpoch;
+    const token: string = this.accessToken;
     this.loading = true;
     this.errorMsg = '';
     try {
-      this.entries = await this.newClient().getItems(this.userId, this.parentId, this.sortKey, this.sortAsc);
+      const entries = await this.newClient().getItems(this.userId, this.parentId, this.sortKey, this.sortAsc);
+      if (!this.visible || epoch !== this.loadEpoch || token !== AppStorage.get<string>('accessToken')) { return; }
+      this.entries = entries;
       const t: number = setTimeout(() => {
         clearTimeout(t);
         this.reqFocus('browseList');
       }, 150);
       this.scrollToSaved();
     } catch (error) {
-      this.errorMsg = '加载失败，请检查网络';
+      if (this.visible && epoch === this.loadEpoch) { this.errorMsg = '加载失败，请检查网络'; }
     }
-    this.loading = false;
+    if (epoch === this.loadEpoch) { this.loading = false; }
   }
 
 
@@ -144,7 +154,7 @@ export struct BrowsePage {
     // path 记录的是"歌曲所在的文件夹 id 链"（含当前文件夹，即本页的 pathIds），
     // 浏览页按前缀匹配：中间层定位下一级文件夹，最后一层定位歌曲本身
     const st = JSON.stringify({ path: this.pathIds, queue: tracks, index: index });
-    AppConfig.savePlayState(getContext(this), st);
+    AppConfig.savePlayState(getContext(this), st).catch((): void => {});
   }
 
 /** 层级定位：当前页面 id 链是播放路径的前缀时 ——
@@ -172,7 +182,7 @@ export struct BrowsePage {
       if (this.entries[j].id === targetId) {
         const t: number = setTimeout(() => {
           clearTimeout(t);
-          this.listScroller.scrollToIndex(j, true, ScrollAlign.CENTER);
+          if (this.visible) { this.listScroller.scrollToIndex(j, true, ScrollAlign.CENTER); }
         }, 300);
         return;
       }
@@ -181,6 +191,7 @@ export struct BrowsePage {
 
 /** 条目点击：歌曲=构建当前目录歌曲队列（持久化播放状态后播放）；文件夹=push 更深一层 browse 路由页 */
   private openEntry(item: MediaItem): void {
+    if (!this.visible || this.accessToken.length === 0 || this.accessToken !== AppStorage.get<string>('accessToken')) { return; }
     if (item.type === 'Audio') {
       const tracks: TrackInfo[] = [];
       let tapIndex: number = 0;

@@ -17,6 +17,7 @@ export class NetBinder {
   private static watcher: connection.NetConnection | null = null;
   private static lastServer: string = '';
   private static lastCellular: connection.NetHandle | null = null;
+  private static boundId: number = -1;
   static onLost: () => void = () => {
   };
   static onAvailable: () => void = () => {
@@ -39,8 +40,9 @@ export class NetBinder {
           if (NetBinder.watcher === conn) { NetBinder.onAvailable(); }
         });
       });
-      conn.on('netLost', (): void => {
+      conn.on('netLost', (net: connection.NetHandle): void => {
         if (NetBinder.watcher !== conn) { return; }
+        if (NetBinder.boundId !== -1 && net.netId !== NetBinder.boundId) { return; }
         NetBinder.onLost();
         NetBinder.bindBest();
       });
@@ -132,6 +134,7 @@ export class NetBinder {
           const def: connection.NetHandle = await connection.getDefaultNet();
           if (def !== undefined) {
             await connection.setAppNet(def);
+            NetBinder.boundId = def.netId;
           }
           NetBinder.bound = '默认';
         } catch (error) {
@@ -140,6 +143,7 @@ export class NetBinder {
         return;
       }
       await connection.setAppNet(target);
+      NetBinder.boundId = target.netId;
       NetBinder.bound = label;
       hilog.info(0x0001, TAG, 'bound to %{public}s', NetBinder.bound);
     } catch (error) {
@@ -149,12 +153,12 @@ export class NetBinder {
 
 /** 判断服务器地址是否为局域网主机（内网 IPv4 / localhost / *.local / IPv6 回环）。域名一律视为公网 */
   private static isLanHost(url: string): boolean {
-    const m: RegExpMatchArray | null = url.match(/^https?:\/\/\[?([^\]/:]+)\]?(?::\d+)?(?:\/|$)/i);
+    const m: RegExpMatchArray | null = url.match(/^https?:\/\/(?:\[([^\]]+)\]|([^/:]+))(?::\d+)?(?:\/|$)/i);
     if (m === null) {
       return false;
     }
-    const host: string = m[1].toLowerCase();
-    if (host === 'localhost' || host === '::1' || host.endsWith('.local')) {
+    const host: string = (m[1] || m[2]).toLowerCase();
+    if (host === 'localhost' || host === '::1' || host.endsWith('.local') || host.startsWith('fc') && host.includes(':') || host.startsWith('fd') && host.includes(':') || /^fe[89ab]/.test(host) && host.includes(':')) {
       return true;
     }
     const parts: string[] = host.split('.');
@@ -167,6 +171,7 @@ export class NetBinder {
         return false;
       }
       seg[i] = Number(parts[i]);
+      if (seg[i] > 255) { return false; }
     }
     if (seg[0] === 10 || seg[0] === 127) {
       return true;
@@ -189,6 +194,7 @@ export class NetBinder {
     try {
       if (NetBinder.bound === 'Wi-Fi' && NetBinder.lastCellular !== null && !NetBinder.isLanHost(NetBinder.lastServer)) {
         await connection.setAppNet(NetBinder.lastCellular);
+        NetBinder.boundId = NetBinder.lastCellular.netId;
         NetBinder.bound = '蜂窝';
         hilog.info(0x0001, TAG, 'fallback bound to cellular');
         return;
@@ -196,6 +202,7 @@ export class NetBinder {
       const def: connection.NetHandle = await connection.getDefaultNet();
       if (def !== undefined) {
         await connection.setAppNet(def);
+        NetBinder.boundId = def.netId;
         NetBinder.bound = '默认';
         hilog.info(0x0001, TAG, 'fallback bound to default');
       }

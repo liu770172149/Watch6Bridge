@@ -37,6 +37,7 @@ export class MusicClient {
   }
   async logout(): Promise<void> {
     if (this.source === 'audio_station') { await this.synology.logout(); }
+    else { await this.jellyfin.logout(); }
     this.token = '';
   }
   async verifyToken(userId: string): Promise<boolean> {
@@ -56,6 +57,7 @@ export class MusicClient {
     return this.jellyfin.getLyrics(id);
   }
   stream(options: StreamOptions): StreamRequest {
+    if (this.token.length === 0 || options.serverUrl !== this.getServerUrl()) { throw new Error('Missing playback session'); }
     if (this.source === 'audio_station') { return this.synology.stream(options.trackId, options.codec); }
     return new JellyfinStreamProvider().stream(options, buildAuthHeader(this.token));
   }

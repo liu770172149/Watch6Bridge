@@ -31,3 +31,7 @@
 
 v0.3.0-dev（源码 eb60419，2026-12-16）：HAP run [49770958037](https://github.com/liu770172149/Watch6Bridge/actions/runs/49770958037) 成功，官方 SDK SHA-256 校验通过，CompileArkTS 6s151ms，BUILD SUCCESSFUL in 9s599ms，92 条 ArkTS 警告，无编译错误；工具链安装仍报告 1 项高危 npm 依赖提示，影响待核查。协议 run [49770957974](https://github.com/liu770172149/Watch6Bridge/actions/runs/49770957974) 72 项断言通过。已下载 Artifact [16986125463](https://github.com/liu770172149/Watch6Bridge/actions/runs/49770958037/artifacts/16986125463)，ZIP 和 HAP CRC 均通过，HAP 574534 bytes，SHA-256 29a3190329656474198ba9387a4c9ea12d9aad8ecd4b66135c9bfc96016619ff 与包内校验文件一致。module.json 版本 0.3.0-dev / versionCode 3，wearable，兼容/目标 API 26，modules.abc 已生成。未签名，未进行真实 NAS、设备安装、播放或 OTP 测试。
 在 Windows DevEco Studio 中检出 dev/watch-music、打开 watch/，保留本地 build-profile.json5 与现有授权签名；从源码编译后安装。不要把真实账号、完整 URL 或签名配置提交到公开 GitHub。
+
+## v0.3.1-dev 审查修复
+
+见 ../doc/WATCH_CODE_REVIEW.md。Jellyfin 播放历史仅同服务器同用户恢复，旧无归属队列不恢复；退出登录清除播放历史。群晖队列仅当前内存会话。没有真实手表/NAS 验收。

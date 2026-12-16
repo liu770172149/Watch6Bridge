@@ -11,6 +11,8 @@ paths = [
     "synology/SynologyApiDiscovery.ets",
     "synology/SynologyProtocol.ets",
     "../common/PlaybackIntent.ets",
+    "../common/QueueState.ets",
+    "../common/PlaybackTimeline.ets",
 ]
 with tempfile.TemporaryDirectory() as d:
     root = Path(d)

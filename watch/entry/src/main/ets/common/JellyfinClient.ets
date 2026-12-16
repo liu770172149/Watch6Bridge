@@ -14,7 +14,7 @@ import { normalizeServer } from '../sources/MusicSourceProvider';
 const TAG: string = 'Watch6Bridge';
 
 /** 客户端版本号：与 app.json5 versionName 保持一致（Jellyfin 仪表盘"版本"列显示此值） */
-export const APP_VERSION: string = '0.3.0-dev';
+export const APP_VERSION: string = '0.3.1-dev';
 
 /** 构建 Jellyfin 12 要求的 Authorization 头（MediaBrowser scheme，旧版 X-Emby-Token/api_key 已废弃）。
  * token 为空时仅标识客户端（登录场景），有 token 时携带认证 */
@@ -113,7 +113,8 @@ export class JellyfinClient {
     try {
       return await this.doRequest(path, method, extraData);
     } catch (error) {
-      if (method === http.RequestMethod.POST) { throw new Error('登录请求失败'); }
+      if (method === http.RequestMethod.POST || (error instanceof Error && error.message === '登录已失效')) { throw new Error('登录请求失败或已失效'); }
+      if (this.accessToken.length > 0 && (this.accessToken !== AppStorage.get<string>('accessToken') || this.serverUrl !== AppStorage.get<string>('serverUrl'))) { throw new Error('会话已更换'); }
       hilog.warn(0x0001, TAG, 'request failed, rebind and retry once');
       await NetBinder.bindBest(this.serverUrl);
       await new Promise<void>((resolve: () => void): void => {
@@ -140,13 +141,21 @@ export class JellyfinClient {
         header: headers,
         extraData: extraData,
         connectTimeout: 5000,
-        readTimeout: 30000
+        readTimeout: 30000,
+        usingCache: false
       });
       if (resp.responseCode >= 200 && resp.responseCode < 300) {
         return resp.result as string;
       }
+      if (resp.responseCode === 401 && this.accessToken.length > 0) {
+        if (this.accessToken === AppStorage.get<string>('accessToken') && this.serverUrl === AppStorage.get<string>('serverUrl') && AppStorage.get<string>('musicSource') === 'jellyfin') {
+          AppStorage.setOrCreate('authExpired', (AppStorage.get<number>('authExpired') ?? 0) + 1);
+        }
+        throw new Error('登录已失效');
+      }
       throw new Error(`HTTP ${resp.responseCode}`);
     } catch (error) {
+      if (error instanceof Error && error.message === '登录已失效') { throw error; }
       hilog.error(0x0001, TAG, 'request failed: %{public}s', 'redacted');
       throw new Error('网络请求失败，请检查网络或服务器地址');
     } finally {
@@ -159,7 +168,7 @@ export class JellyfinClient {
   async verifyToken(userId: string): Promise<boolean> {
     const httpRequest = http.createHttp();
     try {
-      const resp = await httpRequest.request(`${this.serverUrl}/Users/${userId}`, {
+      const resp = await httpRequest.request(`${this.serverUrl}/Users/${encodeURIComponent(userId)}`, {
         method: http.RequestMethod.GET,
         header: { 'Authorization': buildAuthHeader(this.accessToken) },
         connectTimeout: 5000,
@@ -189,8 +198,8 @@ export class JellyfinClient {
     const raw =
       JSON.parse(await this.request('/Users/AuthenticateByName', http.RequestMethod.POST, body)) as RawAuth;
     const token: string = raw.AccessToken ?? '';
-    if (token.length === 0) {
-      throw new Error('登录失败：服务器未返回 access token');
+    if (token.length === 0 || (raw.User?.Id ?? '').length === 0) {
+      throw new Error('登录失败：服务器未返回有效会话');
     }
     return {
       accessToken: token,
@@ -200,8 +209,14 @@ export class JellyfinClient {
   }
 
 /** 获取用户媒体库列表（/UserViews），首页只展示音乐库（collectionType === 'music'） */
+  async logout(): Promise<void> {
+    if (this.accessToken.length === 0) { return; }
+    try { await this.request('/Sessions/Logout', http.RequestMethod.POST); } catch (error) {}
+    this.accessToken = '';
+  }
+
   async getUserViews(userId: string): Promise<LibraryView[]> {
-    const raw = JSON.parse(await this.request(`/UserViews?userId=${userId}`, http.RequestMethod.GET)) as RawViews;
+    const raw = JSON.parse(await this.request(`/UserViews?userId=${encodeURIComponent(userId)}`, http.RequestMethod.GET)) as RawViews;
     const out: LibraryView[] = [];
     for (const it of raw.Items ?? []) {
       out.push({ id: it.Id ?? '', name: it.Name ?? '', collectionType: it.CollectionType ?? '' });
@@ -213,8 +228,8 @@ export class JellyfinClient {
   async getItems(userId: string, parentId: string, sortBy: string, sortAsc: boolean): Promise<MediaItem[]> {
     const order: string = sortAsc ? 'Ascending' : 'Descending';
     const path =
-      `/Items?userId=${userId}&parentId=${parentId}&recursive=false` +
-      `&sortBy=${sortBy}&sortOrder=${order}`;
+      `/Items?userId=${encodeURIComponent(userId)}&parentId=${encodeURIComponent(parentId)}&recursive=false` +
+      `&sortBy=${encodeURIComponent(sortBy)}&sortOrder=${order}`;
     const raw = JSON.parse(await this.request(path, http.RequestMethod.GET)) as RawItems;
     const out: MediaItem[] = [];
     for (const it of raw.Items ?? []) {
@@ -234,7 +249,7 @@ export class JellyfinClient {
    * 原样返回字符串，格式兼容解析在歌词页处理；失败返回空串由上层显示暂无歌词 */
   async getLyrics(itemId: string): Promise<string> {
     try {
-      return await this.request(`/Audio/${itemId}/Lyrics`, http.RequestMethod.GET);
+      return await this.request(`/Audio/${encodeURIComponent(itemId)}/Lyrics`, http.RequestMethod.GET);
     } catch (error) {
       return '';
     }

@@ -23,7 +23,7 @@ export function discoveryUrl(server: string): string {
 }
 /** Restrict discovered paths to relative CGI paths on the configured NAS. */
 export function apiUrl(server: string, api: DiscoveredApi, version: number): string {
-  if (!/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.cgi$/.test(api.path) ||
+  if (!/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.cgi$/.test(api.path) || api.path.split('/').some((segment: string): boolean => segment === '.' || segment === '..') ||
     !Number.isInteger(version) || version < 1 ||
     !Number.isInteger(api.minVersion) || !Number.isInteger(api.maxVersion) ||
     version < api.minVersion || version > api.maxVersion) {
@@ -32,7 +32,7 @@ export function apiUrl(server: string, api: DiscoveredApi, version: number): str
   return normalizeServer(server) + '/webapi/' + api.path;
 }
 export function readApi(response: DiscoveryResponse, name: string): DiscoveredApi {
-  if (AUDIO_STATION_APIS.indexOf(name) < 0 || !response.success || response.data === undefined ||
+  if (AUDIO_STATION_APIS.indexOf(name) < 0 || response.success !== true || response.data === undefined ||
     response.data[name] === undefined) {
     throw new Error('Required DSM API unavailable');
   }

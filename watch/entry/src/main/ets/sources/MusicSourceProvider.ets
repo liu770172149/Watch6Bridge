@@ -26,6 +26,9 @@ export function normalizeServer(input: string): string {
   if (!/^https:\/\/(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?(?:\/[A-Za-z0-9._~-]+)*$/.test(value)) {
     throw new Error('HTTPS server address required');
   }
+  const authority: string = value.slice(8).split('/')[0];
+  const port: RegExpMatchArray | null = authority.match(/:(\d+)$/);
+  if (port !== null && (Number(port[1]) < 1 || Number(port[1]) > 65535)) { throw new Error('Invalid server port'); }
   if (value.split('/').some((part: string): boolean => part === '.' || part === '..')) {
     throw new Error('Invalid server path');
   }

@@ -33,18 +33,26 @@ struct LyricsPage {
   @State lyricsForId: string = '';
   private navStack: NavPathStack = new NavPathStack();
   private lyricTimer: number = -1;
+  private visible: boolean = false;
+  private lyricEpoch: number = 0;
   private listScroller: Scroller = new Scroller();
   private crownAccum: number = 0;
 
   aboutToAppear(): void {
+    this.visible = true;
+    this.lyricsForId = '';
+    this.startLyricTimer();
     this.retryFocus('lyricsRoot', [200, 600, 1200]);
   }
 
   aboutToDisappear(): void {
+    this.visible = false;
+    this.lyricEpoch += 1;
     this.stopLyricTimer();
   }
 
   private reqFocus(id: string): void {
+    if (!this.visible) { return; }
     try {
       const ok: boolean = focusControl.requestFocus(id);
       hilog.info(0x0001, 'FinTune', 'reqFocus %{public}s -> %{public}s', id, `${ok}`);
@@ -70,21 +78,22 @@ struct LyricsPage {
 
 /** 按需拉取歌词：只在曲目变化时请求一次，避免反复进出页面重复请求 */
   private async enterLyrics(): Promise<void> {
+    if (!this.visible) { return; }
     if (this.lyricsForId !== this.player.currentId) {
       this.lyricsForId = this.player.currentId;
       this.lyricsLoading = true;
       this.lyricLines = [];
       this.lyricPlain = '';
+      const epoch: number = ++this.lyricEpoch;
       const id: string = this.player.currentId;
       const token: string = this.accessToken;
       let raw: string = '';
       try { raw = await this.newClient().getLyrics(id); } catch (error) {}
-      if (this.player.currentId !== id || this.accessToken !== token) { return; }
+      if (!this.visible || epoch !== this.lyricEpoch || this.player.currentId !== id || this.accessToken !== token) { return; }
       this.lyricsLoading = false;
       this.parseLyrics(raw);
       this.curLyricIndex = 0;
     }
-    this.startLyricTimer();
   }
 
 /** 歌词格式兼容解析，四种形态：
@@ -110,6 +119,7 @@ struct LyricsPage {
           }
           lines.push({ timeMs: Math.round(start), text: it.Text ?? '' });
         }
+        lines.sort((a: LyricLine, b: LyricLine): number => a.timeMs - b.timeMs);
         this.lyricLines = lines;
         return;
       } catch (error) {
@@ -134,9 +144,10 @@ struct LyricsPage {
         lines.push({ timeMs: -1, text: seg.trim() });
       }
     }
-    if (lines.length > 0 && lines[0].timeMs >= 0) {
-      lines.sort((a: LyricLine, b: LyricLine): number => a.timeMs - b.timeMs);
-      this.lyricLines = lines;
+    const timed: LyricLine[] = lines.filter((line: LyricLine): boolean => line.timeMs >= 0);
+    if (timed.length > 0) {
+      timed.sort((a: LyricLine, b: LyricLine): number => a.timeMs - b.timeMs);
+      this.lyricLines = timed;
     } else if (lines.length > 0) {
       this.lyricLines = lines;
     } else {
@@ -148,6 +159,7 @@ struct LyricsPage {
   private startLyricTimer(): void {
     this.stopLyricTimer();
     this.lyricTimer = setInterval(() => {
+      if (!this.visible) { return; }
       if (playerModel.currentId !== this.lyricsForId) {
         this.enterLyrics();
         return;

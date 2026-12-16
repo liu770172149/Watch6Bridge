@@ -33,6 +33,8 @@ export struct LibraryBrowserView {
   userId: string = '';
   userName: string = '';
   stack: NavPathStack = new NavPathStack();
+  private visible: boolean = false;
+  private loadEpoch: number = 0;
   @State entries: MediaItem[] = [];
   @State loading: boolean = false;
   @State errorMsg: string = '';
@@ -49,6 +51,7 @@ export struct LibraryBrowserView {
   private savedPath: string[] = [];
 
   aboutToAppear(): void {
+    this.visible = true;
     this.loadCurrent();
     this.rebindNet();
     NetBinder.watch();
@@ -61,7 +64,10 @@ export struct LibraryBrowserView {
   }
 
 /** 安全聚焦：requestFocus 在祖先不可获焦时会抛 150002 异常（曾导致闪退），必须 try/catch */
+  aboutToDisappear(): void { this.visible = false; this.loadEpoch += 1; }
+
   private reqFocus(id: string): void {
+    if (!this.visible) { return; }
     try {
       const ok: boolean = focusControl.requestFocus(id);
       hilog.info(0x0001, 'FinTune', 'reqFocus %{public}s -> %{public}s', id, `${ok}`);
@@ -90,10 +96,13 @@ export struct LibraryBrowserView {
 
 /** 加载音乐库列表（首页只展示 collectionType 为 music 的库）；完成后延迟聚焦列表（表冠滚动需要焦点） */
   private async loadCurrent(): Promise<void> {
+    const epoch: number = ++this.loadEpoch;
+    const token: string = this.accessToken;
     this.loading = true;
     this.errorMsg = '';
     try {
       const views = await this.newClient().getUserViews(this.userId);
+      if (!this.visible || epoch !== this.loadEpoch || token !== AppStorage.get<string>('accessToken')) { return; }
       const out: MediaItem[] = [];
       for (const v of views) {
         if (v.collectionType === 'music') {
@@ -107,15 +116,16 @@ export struct LibraryBrowserView {
       }, 150);
       this.scrollToSaved();
     } catch (error) {
-      this.errorMsg = '加载失败，请检查网络';
+      if (this.visible && epoch === this.loadEpoch) { this.errorMsg = '加载失败，请检查网络'; }
     }
-    this.loading = false;
+    if (epoch === this.loadEpoch) { this.loading = false; }
   }
 
 
 
 /** 首页条目点击：歌曲=构建队列播放；文件夹=push browse 路由页（进入子文件夹） */
   private openEntry(item: MediaItem): void {
+    if (!this.visible || this.accessToken.length === 0 || this.accessToken !== AppStorage.get<string>('accessToken')) { return; }
     if (item.type === 'Audio') {
       const tracks: TrackInfo[] = [];
       let tapIndex: number = 0;
@@ -174,7 +184,7 @@ export struct LibraryBrowserView {
 
   private savePlayState(tracks: TrackInfo[], index: number): void {
     const st = JSON.stringify({ path: [], queue: tracks, index: index });
-    AppConfig.savePlayState(getContext(this), st);
+    AppConfig.savePlayState(getContext(this), st).catch((): void => {});
   }
 
 /** 首页层级定位：播放路径第一层是某个音乐库/文件夹时，滚动定位到它 */
@@ -191,7 +201,7 @@ export struct LibraryBrowserView {
       if (this.entries[j].id === targetId) {
         const t: number = setTimeout(() => {
           clearTimeout(t);
-          this.mainListScroller.scrollToIndex(j, true, ScrollAlign.CENTER);
+          if (this.visible) { this.mainListScroller.scrollToIndex(j, true, ScrollAlign.CENTER); }
         }, 300);
         return;
       }
@@ -219,7 +229,7 @@ export struct LibraryBrowserView {
       this.sortKey = key;
       this.sortAsc = true;
     }
-    AppConfig.saveSort(getContext(this), this.sortKey, this.sortAsc);
+    AppConfig.saveSort(getContext(this), this.sortKey, this.sortAsc).catch((): void => {});
     AppStorage.setOrCreate('sortKey', this.sortKey);
     AppStorage.setOrCreate('sortAsc', this.sortAsc);
     this.loadCurrent();

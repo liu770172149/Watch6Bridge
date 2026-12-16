@@ -17,7 +17,7 @@ export default class EntryAbility extends UIAbility {
     NetBinder.bindBest();
     AppConfig.loadDeviceId(this.context).then((id: string): void => {
       AppStorage.setOrCreate('deviceId', id);
-    });
+    }).catch((): void => {});
   }
 
   onDestroy(): void {
@@ -25,7 +25,7 @@ export default class EntryAbility extends UIAbility {
     playerModel.stop();
     const server: string = AppStorage.get<string>('serverUrl') ?? '';
     const token: string = AppStorage.get<string>('accessToken') ?? '';
-    if (activeSource() === 'audio_station' && server.length > 0 && token.length > 0) {
+    if (server.length > 0 && token.length > 0) {
       try { const client = new MusicClient(server); client.setToken(token); client.logout(); } catch (error) {}
     }
     AppStorage.setOrCreate('accessToken', '');

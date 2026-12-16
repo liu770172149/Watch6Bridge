@@ -11,6 +11,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { CtxHolder } from './CtxHolder';
 import { SessionService } from './SessionService';
 import { PlaybackIntent } from './PlaybackIntent';
+import { mediaSeekPosition, preferredDuration, retryAllowed } from './PlaybackTimeline';
 import { NetBinder } from './NetBinder';
 import { AppConfig } from './AppConfig';
 import { MusicClient, activeSource } from './MusicClient';
@@ -74,8 +75,13 @@ export class PlayerModel {
     if (index < 0 || index >= tracks.length) {
       return;
     }
+    if ((AppStorage.get<string>('accessToken') ?? '').length === 0) { return; }
     const epoch: number = this.intent.begin();
     this.cancelRetry();
+    if (resumeFrom < 0) { this.retryCount = 0; this.resumeViaTicks = false; }
+    this.queue = tracks;
+    this.index = index;
+    this.isPlaying = false;
     this.netLostFlag = false;
     this.chain = this.chain.then(async (): Promise<void> => {
       if (this.intent.mayPlay(epoch)) { await this.doPlay(tracks, index, resumeFrom, epoch); }
@@ -84,6 +90,7 @@ export class PlayerModel {
         this.isPlaying = false;
         this.errored = true;
         this.errorMsg = '播放初始化失败';
+        this.intent.pause();
         this.releasePlayer();
         SessionService.stop();
       }
@@ -117,9 +124,9 @@ export class PlayerModel {
     this.timeOffset = req.offsetMs;
     // 起流前确保已绑定到最优网络（Wi-Fi 优先），避免恢复播放/冷启动路径从未绑网而走蓝牙代理；
     // 传流地址用于判断服务器是否在内网——公网服务器会跳过"带感叹号"的不可用 Wi-Fi
-    await NetBinder.bindBest(server);
-    if (!this.intent.mayPlay(epoch)) { return; }
     await this.releasePlayer();
+    if (!this.intent.mayPlay(epoch)) { return; }
+    await NetBinder.bindBest(server);
     if (!this.intent.mayPlay(epoch)) { return; }
     this.errorMsg = '';
     this.errored = false;
@@ -132,9 +139,7 @@ export class PlayerModel {
       if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
       hilog.error(0x0001, TAG, 'AVPlayer error code=%{public}d', error.code);
       // 状态操作类错误（如起流窗口内 seek）：非播放故障，忽略以免误触发重试中断播放
-      if (error.code === 5400102) {
-        return;
-      }
+      if (error.code === 5400102 && this.playerState === 'playing') { return; }
       this.isPlaying = false;
       this.errored = true;
       SessionService.updateState(false);
@@ -158,7 +163,7 @@ export class PlayerModel {
       const isTranscode: boolean = codec === 'aac';
       const maxRetry: number = isTranscode ? 1 : 2;
       const retryDelay: number = isTranscode ? 4000 : 1500;
-      if (this.retryCount < maxRetry && this.queue.length > 0 && this.index >= 0) {
+      if (retryAllowed(this.retryCount, maxRetry) && this.queue.length > 0 && this.index >= 0) {
         this.retryCount += 1;
         this.errorMsg = '网络波动，自动重试中…';
         // currentTime 异常时回退到最后有效进度，避免从头播放
@@ -177,13 +182,15 @@ export class PlayerModel {
         }, retryDelay);
       } else {
         this.errorMsg = '播放出错，请重试';
+        this.intent.pause();
+        this.releasePlayer();
       }
     });
     p.on('stateChange', (state: media.AVPlayerState): void => {
       if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
       this.playerState = state;
       if (state === 'initialized') {
-        p.prepare();
+        p.prepare().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '准备播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
       } else if (state === 'prepared') {
         // 注意：不要在这里清零 retryCount——prepared 只代表转码任务建立，
         // 之后引擎下载仍可能失败；在此清零会导致"prepared→失败→重试"无限循环、
@@ -193,10 +200,7 @@ export class PlayerModel {
         this.stallCount = 0;
         this.lastPos = -1;
         this.lastGoodPos = resumeFrom > 0 ? resumeFrom : 0;
-        let d: number = p.duration;
-        if (d <= 0 || d > 600000) {
-          d = t.durationMs;
-        }
+        const d: number = preferredDuration(p.duration, t.durationMs, this.timeOffset);
         this.durationMs = d;
         SessionService.updateMetadata(this.currentId, this.trackName, this.artistName, this.durationMs);
         // 断点续播：弱网重试/恢复时先 seek 回上次位置，等 seekDone 再 play——
@@ -204,7 +208,7 @@ export class PlayerModel {
         if (!this.intent.mayPlay(epoch)) { this.isPlaying = false; return; }
         if (startTicks > 0) {
           // StartTimeTicks 兜底：服务端已从断点起流，直接播放，不再 seek
-          p.play();
+          p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
         } else if (resumeFrom > 0) {
           let target: number = resumeFrom;
           if (d > 3000 && target > d - 3000) {
@@ -220,13 +224,12 @@ export class PlayerModel {
           p.seek(target);
           this.positionMs = target;
         } else {
-          p.play();
+          p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
         }
       } else if (state === 'playing') {
         // 真正出声音才清零重试计数：prepared 只是起流成功，不代表能播完
-        if (!this.intent.mayPlay(epoch)) { p.pause(); return; }
+        if (!this.intent.mayPlay(epoch)) { p.pause().catch((): void => {}); return; }
         this.isPlaying = true;
-        this.retryCount = 0;
         this.startSession(epoch);
         if (this.errorMsg === '缓冲中，等待网络…') {
           this.errorMsg = '';
@@ -239,6 +242,7 @@ export class PlayerModel {
         this.isPlaying = false;
         SessionService.stop();
         if (this.intent.mayPlay(epoch)) { this.advance(true); }
+        if (!this.intent.wantsPlayback()) { this.releasePlayer(); }
       }
     });
 /** seek 完成回调：断点续播等 seek 落位后再开始播放。
@@ -265,7 +269,7 @@ export class PlayerModel {
           }
           this.errorMsg = '此音频流不支持断点跳转，将从实际位置播放';
         }
-        p.play();
+        p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
       }
     });
 /** 系统每约 100ms 上报一次播放进度；按 500ms 阈值节流后再写入 @Observed 字段，
@@ -273,7 +277,7 @@ export class PlayerModel {
     p.on('timeUpdate', (t: number): void => {
       if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
       const pos: number = t >= 0 ? t + this.timeOffset : t;
-      if (Math.abs(pos - this.positionMs) >= 500) {
+      if (pos >= 0 && Math.abs(pos - this.positionMs) >= 500) {
         this.positionMs = pos;
       }
     });
@@ -293,15 +297,25 @@ export class PlayerModel {
       if (cur !== null) {
         const raw: number = cur.currentTime;
         // StartTimeTicks 兜底起流后引擎时间轴从 0 计，加偏移还原真实进度
-        this.positionMs = raw >= 0 ? raw + this.timeOffset : raw;
+        if (raw >= 0) { this.positionMs = raw + this.timeOffset; }
       }
       // currentTime 在卡顿/缓冲瞬间可能返回 -1，不能用作断点；记录已知的最大有效进度
-      if (this.positionMs >= 0 && this.positionMs > this.lastGoodPos) {
+      if (!this.resuming && this.positionMs >= 0) {
         this.lastGoodPos = this.positionMs;
       }
       // 卡顿看门狗：处于播放状态且进度有效、连续 4 秒没前进（约 2 次轮询），
       // 说明流已停滞但错误事件还没上来——主动从最后有效位置断点重连，比干等 error 恢复快。
       // 注意：positionMs 为 -1（无效）时不计为卡顿，避免误重连
+      if (this.resuming && Date.now() > this.resumeDeadline && this.intent.mayPlay(epoch)) {
+        this.resuming = false;
+        this.playAfterSeekDone = false;
+        this.errorMsg = '断点恢复超时，请重试';
+        this.intent.pause();
+        this.errored = true;
+        this.releasePlayer();
+        SessionService.stop();
+        return;
+      }
       if (this.isPlaying && this.trackName.length > 0 && this.positionMs >= 0) {
         // 断点续播 seek 进行中：进度冻结是预期行为，看门狗暂停计卡；
         // 超过恢复窗口（45 秒）仍未完成才放弃，让看门狗按连接已死处理
@@ -346,7 +360,7 @@ export class PlayerModel {
       if (!this.intent.lost(epoch)) { return; }
       this.netLostFlag = true;
       this.cancelRetry();
-      if (this.playerState === 'playing') { p.pause(); }
+      if (this.playerState === 'playing') { p.pause().catch((): void => {}); }
       this.isPlaying = false;
       SessionService.stop();
       this.errorMsg = '网络断开，恢复后自动继续';
@@ -388,8 +402,11 @@ export class PlayerModel {
     }
     const source: string = activeSource();
     const token: string = AppStorage.get<string>('accessToken') ?? '';
+    const queue: TrackInfo[] = this.queue;
+    const index: number = this.index;
     AppConfig.loadPlayState(ctx).then((raw: string): void => {
-      if (source !== activeSource() || token !== AppStorage.get<string>('accessToken') || token.length === 0) { return; }
+      if (source !== activeSource() || token !== AppStorage.get<string>('accessToken') || token.length === 0 ||
+        queue !== this.queue || index !== this.index) { return; }
       let path: string[] = [];
       if (raw.length > 0) {
         try {
@@ -399,9 +416,9 @@ export class PlayerModel {
           path = [];
         }
       }
-      const st: string = JSON.stringify({ path: path, queue: this.queue, index: this.index });
-      AppConfig.savePlayState(ctx, st);
-    });
+      const st: string = JSON.stringify({ path: path, queue: queue, index: index });
+      AppConfig.savePlayState(ctx, st).catch((): void => {});
+    }).catch((): void => {});
   }
 
 /** 一曲播完自动推进：单曲循环=重播；随机=换随机下标；顺序=到队尾则停（手动切歌允许回卷到头） */
@@ -488,8 +505,14 @@ export class PlayerModel {
       return;
     }
     try {
-      p.seek(ms);
-      this.positionMs = ms;
+      const target: number = mediaSeekPosition(ms, this.timeOffset, this.durationMs);
+      if (target < 0) {
+        if (this.timeOffset > 0 && this.intent.wantsPlayback()) { this.requestPlay(this.queue, this.index, ms); }
+        return;
+      }
+      p.seek(target);
+      this.positionMs = target + this.timeOffset;
+      this.lastGoodPos = this.positionMs;
     } catch (error) {
       hilog.warn(0x0001, TAG, 'seek failed');
     }
@@ -512,16 +535,19 @@ export class PlayerModel {
     if (queue.length === 0 || index < 0 || index >= queue.length) {
       return;
     }
+    if (this.queue.length > 0 || this.intent.wantsPlayback()) { return; }
     this.queue = queue;
     this.index = index;
     const t: TrackInfo = queue[index];
     this.trackName = t.name;
     this.artistName = t.artist;
     this.currentId = t.id;
+    this.durationMs = t.durationMs;
   }
 
 /** 继续播放：播放器实例不在（被杀或冷启动恢复态）时，用已持久化的队列重新起播 */
   resume(): void {
+    if (this.queue.length === 0 || this.index < 0) { return; }
     this.intent.resume();
     this.netLostFlag = false;
     const p: media.AVPlayer | null = this.avPlayer;
@@ -530,12 +556,14 @@ export class PlayerModel {
       if (this.queue.length > 0 && this.index >= 0) {
         this.retryCount = 0;
         this.errored = false;
-        const resumePos: number = this.lastGoodPos > 0 ? this.lastGoodPos : -1;
+        const resumePos: number = this.playerState === 'completed' ? -1 : (this.lastGoodPos > 0 ? this.lastGoodPos : -1);
         this.requestPlay(this.queue, this.index, resumePos);
       }
       return;
     }
-    if (!this.isPlaying && (this.playerState === 'paused' || this.playerState === 'prepared')) { p.play(); }
+    if (!this.isPlaying && (this.playerState === 'paused' || this.playerState === 'prepared')) {
+      p.play().catch((): void => { this.intent.pause(); this.errorMsg = '继续播放失败'; });
+    }
   }
 
 /** 仅暂停（系统播控/断网时调用），同步播控中心状态 */
@@ -544,7 +572,12 @@ export class PlayerModel {
     this.netLostFlag = false;
     this.cancelRetry();
     const p: media.AVPlayer | null = this.avPlayer;
-    if (p !== null && this.playerState === 'playing') { p.pause(); }
+    if (p !== null && this.playerState === 'playing') { p.pause().catch((): void => {}); }
+    if (this.resuming) {
+      this.intent.stop();
+      this.errored = true;
+      this.releasePlayer();
+    }
     this.isPlaying = false;
     SessionService.updateState(false);
     SessionService.stop();
@@ -580,11 +613,8 @@ export class PlayerModel {
     this.durationMs = 0;
     this.queue = [];
     this.index = -1;
-    const ctx = CtxHolder.ctx;
-    if (ctx !== null) {
-      AppConfig.savePlayState(ctx, JSON.stringify({ path: [], queue: [], index: -1 }));
-    }
     await release;
+    await this.chain;
   }
 
 /** 释放播放器：先清进度轮询，再 release AVPlayer 实例，异常静默（释放失败不影响后续播放） */
@@ -598,6 +628,7 @@ export class PlayerModel {
     this.playerState = 'idle';
     this.playAfterSeekDone = false;
     this.seekTarget = -1;
+    this.resuming = false;
     if (p !== null) {
       try {
         await p.release();

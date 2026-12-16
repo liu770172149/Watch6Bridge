@@ -44,16 +44,16 @@ export class SessionService {
       const s: avSession.AVSession = await avSession.createAVSession(ctx, 'Watch6Bridge', 'audio');
       SessionService.session = s;
       s.on('play', (): void => {
-        onPlay();
+        if (SessionService.session === s) { onPlay(); }
       });
       s.on('pause', (): void => {
-        onPause();
+        if (SessionService.session === s) { onPause(); }
       });
       s.on('playNext', (): void => {
-        onPlayNext();
+        if (SessionService.session === s) { onPlayNext(); }
       });
       s.on('playPrevious', (): void => {
-        onPlayPrev();
+        if (SessionService.session === s) { onPlayPrev(); }
       });
       await s.activate();
     } catch (error) {
@@ -116,7 +116,7 @@ export class SessionService {
         title: title,
         artist: artist,
         duration: durationMs
-      });
+      }).catch((): void => { hilog.warn(0x0001, TAG, 'setAVMetadata failed'); });
     } catch (error) {
       hilog.warn(0x0001, TAG, 'setAVMetadata failed');
     }
@@ -131,7 +131,7 @@ export class SessionService {
     try {
       s.setAVPlaybackState({
         state: playing ? avSession.PlaybackState.PLAYBACK_STATE_PLAY : avSession.PlaybackState.PLAYBACK_STATE_PAUSE
-      });
+      }).catch((): void => { hilog.warn(0x0001, TAG, 'setAVPlaybackState failed'); });
     } catch (error) {
       hilog.warn(0x0001, TAG, 'setAVPlaybackState failed');
     }
