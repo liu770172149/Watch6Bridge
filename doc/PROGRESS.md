@@ -13,7 +13,7 @@
 
 ## 已有证据
 
-- 2026-12-16：云端构建 [49737048913](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737048913) 成功，源码 `492283c`。日志确认 `BUILD SUCCESSFUL`、`:app:testDebugUnitTest`、APK v2 签名验证及 APK / 单测报告上传成功。真机未验收。配置 Releases 自动预发布；首次复用该已验证 APK，发布状态以 Actions 和 Releases 页面为准。
+- 2026-12-16：云端构建 [49737048913](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737048913) 成功，源码 `492283c`。日志确认 `BUILD SUCCESSFUL`、`:app:testDebugUnitTest`、APK v2 签名验证及 APK / 单测报告上传成功。真机未验收。配置 Releases 自动预发布；首次复用该已验证 APK，发布状态以 Actions 和 Releases 页面为准。首次发布 [49737950692](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737950692) 下载及 APK SHA-256 校验通过，但创建 Release 返回 HTTP 403；GitHub API 要求开发分支含未进入默认分支的 workflow 文件时具备 Workflows 写权限。已配置专用仓库 secret `WATCH6BRIDGE_RELEASE_TOKEN` 的发布流程，等待所有者授权后重跑，不修改 main。
 
 - 2026-12-16：Android 官方 Gradle 8.13 Wrapper 已提交（`e65f59e`），GitHub Actions 工作流已建立（`ce9ed38`）。首次及第二次云端运行失败于 `sdkmanager: command not found`，首次日志证实 Java 17、Gradle 8.13 与 Wrapper JAR 校验通过。`492283c` 修复 SDK 初始化，第三次构建 [49737048913](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737048913) 已触发，记录此处时尚未取得成功产物。Android 编译、单测与真机安装仍待确认。main 未合并。
 

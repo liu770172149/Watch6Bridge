@@ -24,3 +24,9 @@ ColorOS 16 的通知授权、锁屏、后台调度和通知可见性均需真机
 ## 自动发布 APK
 
 成功构建后自动创建 [GitHub Releases](https://github.com/liu770172149/Watch6Bridge/releases) 开发预发布，直接提供 `Watch6Bridge-debug.apk` 与 `SHA256SUMS.txt`，不必下载 ZIP。每次使用唯一标签并指向实际构建提交，不覆盖历史版本、不标记为正式最新版本。首次发布复用已经验证的构建 49737048913，之后 Android 或工作流变更自动重新构建。发布步骤只有在构建通过或首轮已验证产物复用条件满足时运行。仓库仍为私有。
+
+### 自动发布授权（仅需配置一次）
+
+首次发布任务 49737950692 已成功下载并校验 APK，但创建 Release 返回 403。由于开发分支含 main 尚未收录的 workflow 文件，GitHub 的 GITHUB_TOKEN 不具备创建指向该提交的新 release 标签所需的 Workflows 写权限。参见 https://docs.github.com/en/rest/releases/releases#create-a-release 。
+
+由仓库所有者在 GitHub 创建仅授权 Watch6Bridge 的 fine-grained PAT，设置 Contents 和 Workflows 为 Read and write，选择适当过期时间；将其保存在仓库 Actions secret `WATCH6BRIDGE_RELEASE_TOKEN`。不要把 token 发送给聊天助手或提交 Git。发布 job 专用该 secret，构建 job 继续使用默认只读 token。配置后重新运行最新失败的发布 job（Re-run failed jobs）。首次重试仍复用已通过的构建 49737048913。若 token 过期或撤销，需更新 secret。

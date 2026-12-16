@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build:
     # The first release reuses the already verified APK; subsequent pushes build normally.
-    if: github.ref == 'refs/heads/dev/m0-bootstrap' && (github.event_name != 'push' || github.event.before != '5fa0a3c610b55ed0efa3aced59656fc87d23a154')
+    if: github.ref == 'refs/heads/dev/m0-bootstrap' && (github.event_name != 'push' || github.event.before != 'a65b438d222e36198b6b872ac9f4ee21ba6f2e93')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -79,16 +79,24 @@ jobs:
 
   publish:
     needs: build
-    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/dev/m0-bootstrap' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && github.event_name == 'push' && github.event.before == '5fa0a3c610b55ed0efa3aced59656fc87d23a154')) }}
+    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/dev/m0-bootstrap' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && github.event_name == 'push' && github.event.before == 'a65b438d222e36198b6b872ac9f4ee21ba6f2e93')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
-      contents: write
+      contents: read
     env:
       SOURCE_SHA: ${{ needs.build.result == 'skipped' && '492283cb9c26ff4f0b276c726ba04fffad669208' || github.sha }}
       SOURCE_RUN: ${{ needs.build.result == 'skipped' && '49737048913' || github.run_id }}
     steps:
+      - name: Check release authorization
+        env:
+          RELEASE_TOKEN: ${{ secrets.WATCH6BRIDGE_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_TOKEN" ]; then
+            echo '::error::Configure repository secret WATCH6BRIDGE_RELEASE_TOKEN (Contents and Workflows read/write) before rerunning publish.'
+            exit 1
+          fi
       - name: Download verified APK
         uses: actions/download-artifact@v5
         with:
@@ -104,7 +112,7 @@ jobs:
           sha256sum -c SHA256SUMS.txt
       - name: Publish Android development prerelease
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.WATCH6BRIDGE_RELEASE_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
