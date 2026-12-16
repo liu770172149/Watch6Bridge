@@ -14,3 +14,9 @@
 不记录通知正文、订单号、地址、设备标识、取餐码或凭据。字段存在性不等于内容可获取，也不代表解析成功。
 不要求 Root、Shizuku、Dhizuku；不启动前台服务，不声明 INTERNET，不接入华为运动健康。
 ColorOS 16 的通知授权、锁屏、后台调度和通知可见性均需真机验证。不得以关闭系统安全防护为默认解决方案。
+
+## GitHub Actions 云端构建
+
+在 `dev/m0-bootstrap` 分支修改 `android/**` 或 `.github/workflows/android-build.yml` 时自动触发 [Android Debug APK](https://github.com/liu770172149/Watch6Bridge/actions/workflows/android-build.yml)。构建执行单元测试、APK 签名验证和 SHA-256 校验文件生成。成功后从对应 Run 的 Artifacts 下载 `Watch6Bridge-debug-<commit SHA>` ZIP，解压 APK 和 SHA256SUMS.txt。产物保留 14 天。
+
+当前仅在开发分支配置，手动 Run workflow 按钮可能要求默认分支包含工作流；可通过正常开发分支提交自动触发。不合并 main。云端 Debug APK 使用 runner 临时调试签名，不保证不同构建间可覆盖安装；若签名不同，应先备份必要数据再卸载旧调试包。真机验收仍需一加 12 / ColorOS 16。
