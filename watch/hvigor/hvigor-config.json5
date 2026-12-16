@@ -1,5 +1,5 @@
 {
-  "modelVersion": "26.0.0",
+  "modelVersion": "26.0.1",
   "dependencies": {
     "@ohos/hvigor": "file:hvigor",
     "@ohos/hvigor-ohos-plugin": "file:hvigor-ohos-plugin"

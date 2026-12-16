@@ -12,8 +12,8 @@ node --version
 ohpm --version
 hvigor_version="$(hvigorw -v)"
 printf '%s\n' "$hvigor_version"
-if ! grep -Eq '(^|[^0-9])6\.26\.9([^0-9]|$)' <<<"$hvigor_version"; then
-  echo 'Expected Hvigor 6.26.9 (CLI 26.0.0.865)' >&2
+if ! grep -Eq '(^|[^0-9])6\.26\.22([^0-9]|$)' <<<"$hvigor_version"; then
+  echo 'Expected Hvigor 6.26.22 (CLI 26.0.1.450)' >&2
   exit 1
 fi
 # Never replace a developer's signing configuration silently.

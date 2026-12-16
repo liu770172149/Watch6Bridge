@@ -29,7 +29,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$CLI_URL" || ! "$CLI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            echo "::error::Official Linux CLI 26.0.0.865 URL and verified SHA-256 required: DEVECO_CLI_URL, DEVECO_CLI_SHA256. No ArkTS build was attempted."
+            echo "::error::Official Linux CLI 26.0.1.450 URL and verified SHA-256 required: DEVECO_CLI_URL, DEVECO_CLI_SHA256. No ArkTS build was attempted."
             exit 1
           fi
           if [[ "$CLI_URL" != https://* ]]; then

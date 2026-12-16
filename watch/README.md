@@ -18,4 +18,4 @@ W1 暂仅接受 HTTPS（有效证书）；凭证仅在内存，重启需重新�
 
 ## Linux unsigned HAP CI
 
-按 ../doc/WATCH_HAP_BUILD.md 配置官方 CLI 26.0.0.865、JDK 21，执行 bash watch/ci/build-hap.sh。公开 Actions 仅上传 unsigned HAP 和摘要；安装需要设备授权签名。PlaybackIntent 回归测试仍是可移植测试，不代表 ArkTS 编译。
+按 ../doc/WATCH_HAP_BUILD.md 配置官方 CLI 26.0.1.450、JDK 21，执行 bash watch/ci/build-hap.sh。公开 Actions 仅上传 unsigned HAP 和摘要；安装需要设备授权签名。PlaybackIntent 回归测试仍是可移植测试，不代表 ArkTS 编译。

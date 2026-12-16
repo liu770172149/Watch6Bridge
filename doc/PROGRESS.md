@@ -2,6 +2,8 @@
 
 ## 当前音乐工作线（2026-12-16）
 
+- 所有者提供 Linux x64 CLI 26.0.1.450 官方下载链接与 SHA-256。依据官方 26.0.1 Release 配套表将 CI 与构建模型更新为 26.0.1 / Hvigor 6.26.22 / ohpm 26.0.1.220。compileSdkVersion 26.0.1，最低兼容和目标保持 26.0.0。链接有重复查询参数，需核对；连接不具备 Secrets 写入权限，待所有者保存两项 Secret 后下载校验和实际编译。未公开下载凭证。
+
 - 新增 WATCH 6 独立 unsigned HAP 构建脚本与 Actions，锁定官方 CLI 26.0.0.865 / Hvigor 6.26.9 / JDK 21。需要所有者提供官网有效下载 URL 与独立核验 SHA-256（repository secrets），未得到 SDK 时预检明确失败；不发布、不签名。
 - 新增 PlaybackIntent 播放代际与用户意图保护、取消延迟重试、断网回调隔离、后台任务/AVSession 释放、封面 HTTP/ImageSource/PixelMap 清理。暂停后系统媒体会话会释放，系统外部恢复能力待真机验证；旧事件与并发行为仍需 ArkTS 和真机检验。新增 16 个可移植生命周期断言（与原 21 项合计 37），GitHub Actions [49760650901](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650901) 已通过，日志 `Passed 37 protocol/lifecycle assertions`。HAP [49760650962](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650962) 预检失败：缺少官方工具包 URL 与 SHA-256，JDK 选择、SDK 下载及 ArkTS 编译均未执行，无 HAP。
 
