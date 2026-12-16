@@ -13,6 +13,8 @@
 
 ## 已有证据
 
+- 2026-12-16：Android 官方 Gradle 8.13 Wrapper 已提交（`e65f59e`），GitHub Actions 工作流已建立（`ce9ed38`）。首次及第二次云端运行失败于 `sdkmanager: command not found`，首次日志证实 Java 17、Gradle 8.13 与 Wrapper JAR 校验通过。`492283c` 修复 SDK 初始化，第三次构建 [49737048913](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737048913) 已触发，记录此处时尚未取得成功产物。Android 编译、单测与真机安装仍待确认。main 未合并。
+
 - 2026-12-16：用户确认手机为一加 12 / ColorOS 16。新增 `android/`、`watch/` M0 最小源码与 [专项验收](M0_BOOTSTRAP.md)。仅静态工程准备；未执行 Gradle、Hvigor、HDC、ADB 或真机测试。
 
 - Git 提交 `b45e101` 创建计划，`2801a6b` 和 `0a43a4e` 分别收录 FinTune、WatchLink。此前从远端回读的 374 个参考文件与本地内容一致，文本比较允许换行差异。
