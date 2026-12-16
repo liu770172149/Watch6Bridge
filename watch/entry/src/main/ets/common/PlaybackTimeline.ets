@@ -11,3 +11,15 @@ export function preferredDuration(reported: number, metadata: number, offset: nu
 export function retryAllowed(count: number, max: number): boolean {
   return count >= 0 && count < max;
 }
+
+/** Count every automatic retry, including the zero-progress case. */
+export class RetryBudget {
+  private count: number = 0;
+  begin(automatic: boolean): void { if (!automatic) { this.count = 0; } }
+  consume(max: number): boolean {
+    if (!retryAllowed(this.count, max)) { return false; }
+    this.count += 1;
+    return true;
+  }
+  used(): number { return this.count; }
+}

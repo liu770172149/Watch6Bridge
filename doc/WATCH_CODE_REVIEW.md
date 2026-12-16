@@ -34,3 +34,105 @@
 ## 真机验收门禁
 
 用两套测试账号/同源不同服务器切换，确认不会看到旧曲库；快速切歌、准备期暂停/继续、断网恢复、播放到末尾、向前/向后 seek、长音轨、歌词页快速切换、封面快速切换、熄屏/耳机播控；群晖 OTP、原始 MP3/FLAC、MP3 转码、分页、封面/歌词、过期 SID；Jellyfin 回归。检查无未处理 Promise、资源泄漏或完整凭证输出。真实 NAS 版本及包构建号仍待确认。测试数据必须脱敏。
+
+
+## 第二轮复查与基线警告逐条附录
+
+首轮修复 `32f0be9`：协议 CI 108/108，HAP 编译成功（49774643969），警告 86（异常 54、弃用 21、设备能力 9、权限 2）。第二轮复查发现零进度重试重置预算、暂停/准备阶段旧实例归属及释放等待边界，改为明确自动重试标记、RetryBudget、播放器代际与串行释放；网络切换增加代际约束，过期会话重试前二次验证，封面 HTTP 最大响应限制 4 MiB，替换弃用 getContext 调用。仍需设备实测，并保留无法确认的 SDK 警告。npm 高危提示发生在 Hvigor 安装 pnpm@10.28.2 时；日志未给公告 ID，不能确认影响或直接执行 audit fix --force。生产 HAP 无 Node 运行时依赖，构建链风险仍未关闭。
+
+以下 92 条均来自 v0.3.0-dev 的原始编译日志，位置为基线，不是修改后行号；异常警告不能一律视作缺陷，权限/能力须实机核验。
+
+| # | 基线位置（watch/ 下） | 原始警告 |
+|---|---|---|
+| 1 | `entry/src/main/ets/common/JellyfinClient.ets:162:38` | Function may throw exceptions. Special handling is required. |
+| 2 | `entry/src/main/ets/sources/synology/SynologyClient.ets:43:29` | Function may throw exceptions. Special handling is required. |
+| 3 | `entry/src/main/ets/common/AppConfig.ets:27:37` | Function may throw exceptions. Special handling is required. |
+| 4 | `entry/src/main/ets/common/AppConfig.ets:29:39` | Function may throw exceptions. Special handling is required. |
+| 5 | `entry/src/main/ets/common/AppConfig.ets:33:17` | Function may throw exceptions. Special handling is required. |
+| 6 | `entry/src/main/ets/common/AppConfig.ets:34:17` | Function may throw exceptions. Special handling is required. |
+| 7 | `entry/src/main/ets/common/AppConfig.ets:35:17` | Function may throw exceptions. Special handling is required. |
+| 8 | `entry/src/main/ets/common/AppConfig.ets:36:17` | Function may throw exceptions. Special handling is required. |
+| 9 | `entry/src/main/ets/common/AppConfig.ets:42:37` | Function may throw exceptions. Special handling is required. |
+| 10 | `entry/src/main/ets/common/AppConfig.ets:43:17` | Function may throw exceptions. Special handling is required. |
+| 11 | `entry/src/main/ets/common/AppConfig.ets:44:17` | Function may throw exceptions. Special handling is required. |
+| 12 | `entry/src/main/ets/common/AppConfig.ets:49:37` | Function may throw exceptions. Special handling is required. |
+| 13 | `entry/src/main/ets/common/AppConfig.ets:50:17` | Function may throw exceptions. Special handling is required. |
+| 14 | `entry/src/main/ets/common/AppConfig.ets:51:17` | Function may throw exceptions. Special handling is required. |
+| 15 | `entry/src/main/ets/common/AppConfig.ets:52:17` | Function may throw exceptions. Special handling is required. |
+| 16 | `entry/src/main/ets/common/AppConfig.ets:53:17` | Function may throw exceptions. Special handling is required. |
+| 17 | `entry/src/main/ets/common/AppConfig.ets:58:37` | Function may throw exceptions. Special handling is required. |
+| 18 | `entry/src/main/ets/common/AppConfig.ets:59:17` | Function may throw exceptions. Special handling is required. |
+| 19 | `entry/src/main/ets/common/AppConfig.ets:60:17` | Function may throw exceptions. Special handling is required. |
+| 20 | `entry/src/main/ets/common/AppConfig.ets:61:17` | Function may throw exceptions. Special handling is required. |
+| 21 | `entry/src/main/ets/common/AppConfig.ets:65:37` | Function may throw exceptions. Special handling is required. |
+| 22 | `entry/src/main/ets/common/AppConfig.ets:67:37` | Function may throw exceptions. Special handling is required. |
+| 23 | `entry/src/main/ets/common/AppConfig.ets:68:37` | Function may throw exceptions. Special handling is required. |
+| 24 | `entry/src/main/ets/common/AppConfig.ets:74:37` | Function may throw exceptions. Special handling is required. |
+| 25 | `entry/src/main/ets/common/AppConfig.ets:75:17` | Function may throw exceptions. Special handling is required. |
+| 26 | `entry/src/main/ets/common/AppConfig.ets:76:17` | Function may throw exceptions. Special handling is required. |
+| 27 | `entry/src/main/ets/common/AppConfig.ets:80:37` | Function may throw exceptions. Special handling is required. |
+| 28 | `entry/src/main/ets/common/AppConfig.ets:81:37` | Function may throw exceptions. Special handling is required. |
+| 29 | `entry/src/main/ets/common/AppConfig.ets:88:37` | Function may throw exceptions. Special handling is required. |
+| 30 | `entry/src/main/ets/common/AppConfig.ets:89:17` | Function may throw exceptions. Special handling is required. |
+| 31 | `entry/src/main/ets/common/AppConfig.ets:90:17` | Function may throw exceptions. Special handling is required. |
+| 32 | `entry/src/main/ets/common/AppConfig.ets:94:37` | Function may throw exceptions. Special handling is required. |
+| 33 | `entry/src/main/ets/common/AppConfig.ets:95:37` | Function may throw exceptions. Special handling is required. |
+| 34 | `entry/src/main/ets/common/AppConfig.ets:106:37` | Function may throw exceptions. Special handling is required. |
+| 35 | `entry/src/main/ets/common/AppConfig.ets:110:19` | Function may throw exceptions. Special handling is required. |
+| 36 | `entry/src/main/ets/common/AppConfig.ets:111:19` | Function may throw exceptions. Special handling is required. |
+| 37 | `entry/src/main/ets/common/AppConfig.ets:114:37` | Function may throw exceptions. Special handling is required. |
+| 38 | `entry/src/main/ets/common/AppConfig.ets:120:17` | Function may throw exceptions. Special handling is required. |
+| 39 | `entry/src/main/ets/common/AppConfig.ets:121:17` | Function may throw exceptions. Special handling is required. |
+| 40 | `entry/src/main/ets/common/AppConfig.ets:127:37` | Function may throw exceptions. Special handling is required. |
+| 41 | `entry/src/main/ets/common/AppConfig.ets:128:17` | Function may throw exceptions. Special handling is required. |
+| 42 | `entry/src/main/ets/common/AppConfig.ets:129:17` | Function may throw exceptions. Special handling is required. |
+| 43 | `entry/src/main/ets/common/AppConfig.ets:133:37` | Function may throw exceptions. Special handling is required. |
+| 44 | `entry/src/main/ets/common/AppConfig.ets:134:24` | Function may throw exceptions. Special handling is required. |
+| 45 | `entry/src/main/ets/common/AppConfig.ets:139:37` | Function may throw exceptions. Special handling is required. |
+| 46 | `entry/src/main/ets/common/AppConfig.ets:140:17` | Function may throw exceptions. Special handling is required. |
+| 47 | `entry/src/main/ets/common/AppConfig.ets:141:17` | Function may throw exceptions. Special handling is required. |
+| 48 | `entry/src/main/ets/common/AppConfig.ets:142:17` | Function may throw exceptions. Special handling is required. |
+| 49 | `entry/src/main/ets/common/AppConfig.ets:143:17` | Function may throw exceptions. Special handling is required. |
+| 50 | `entry/src/main/ets/common/AppConfig.ets:148:37` | Function may throw exceptions. Special handling is required. |
+| 51 | `entry/src/main/ets/common/AppConfig.ets:149:17` | Function may throw exceptions. Special handling is required. |
+| 52 | `entry/src/main/ets/common/AppConfig.ets:150:17` | Function may throw exceptions. Special handling is required. |
+| 53 | `entry/src/main/ets/common/PlayerModel.ets:127:37` | The system capacity of this api 'media' is not supported on all devices |
+| 54 | `entry/src/main/ets/common/PlayerModel.ets:127:43` | Function may throw exceptions. Special handling is required. |
+| 55 | `entry/src/main/ets/common/PlayerModel.ets:128:48` | Function may throw exceptions. Special handling is required. |
+| 56 | `entry/src/main/ets/common/PlayerModel.ets:341:36` | The system capacity of this api 'media' is not supported on all devices |
+| 57 | `entry/src/main/ets/common/PlayerModel.ets:341:42` | Function may throw exceptions. Special handling is required. |
+| 58 | `entry/src/main/ets/common/PlayerModel.ets:342:13` | Function may throw exceptions. Special handling is required. |
+| 59 | `entry/src/main/ets/common/PlayerModel.ets:538:100` | Function may throw exceptions. Special handling is required. |
+| 60 | `entry/src/main/ets/common/PlayerModel.ets:547:59` | Function may throw exceptions. Special handling is required. |
+| 61 | `entry/src/main/ets/views/MenuPanel.ets:142:5` | 'AlertDialog' has been deprecated. |
+| 62 | `entry/src/main/ets/views/MenuPanel.ets:142:17` | 'show' has been deprecated. |
+| 63 | `entry/src/main/ets/views/MenuPanel.ets:158:5` | 'AlertDialog' has been deprecated. |
+| 64 | `entry/src/main/ets/views/MenuPanel.ets:158:17` | 'show' has been deprecated. |
+| 65 | `entry/src/main/ets/views/MenuPanel.ets:176:11` | Function may throw exceptions. Special handling is required. |
+| 66 | `entry/src/main/ets/pages/BrowsePage.ets:86:24` | 'getContext' has been deprecated. |
+| 67 | `entry/src/main/ets/pages/BrowsePage.ets:110:57` | 'getContext' has been deprecated. |
+| 68 | `entry/src/main/ets/pages/BrowsePage.ets:147:29` | 'getContext' has been deprecated. |
+| 69 | `entry/src/main/ets/pages/PlayerPage.ets:31:42` | The system capacity of this api 'audio' is not supported on all devices |
+| 70 | `entry/src/main/ets/pages/PlayerPage.ets:47:19` | 'getVolume' has been deprecated. |
+| 71 | `entry/src/main/ets/pages/PlayerPage.ets:47:29` | The system capacity of this api 'audio' is not supported on all devices |
+| 72 | `entry/src/main/ets/pages/PlayerPage.ets:50:19` | 'getMaxVolume' has been deprecated. |
+| 73 | `entry/src/main/ets/pages/PlayerPage.ets:50:32` | The system capacity of this api 'audio' is not supported on all devices |
+| 74 | `entry/src/main/ets/pages/PlayerPage.ets:194:44` | 'getMaxVolume' has been deprecated. |
+| 75 | `entry/src/main/ets/pages/PlayerPage.ets:194:57` | The system capacity of this api 'audio' is not supported on all devices |
+| 76 | `entry/src/main/ets/pages/PlayerPage.ets:195:44` | 'getVolume' has been deprecated. |
+| 77 | `entry/src/main/ets/pages/PlayerPage.ets:195:54` | The system capacity of this api 'audio' is not supported on all devices |
+| 78 | `entry/src/main/ets/pages/PlayerPage.ets:203:19` | 'setVolume' has been deprecated. |
+| 79 | `entry/src/main/ets/pages/PlayerPage.ets:203:19` | To use this API, you need to apply for the permissions: ohos.permission.ACCESS_NOTIFICATION_POLICY |
+| 80 | `entry/src/main/ets/pages/PlayerPage.ets:203:29` | The system capacity of this api 'audio' is not supported on all devices |
+| 81 | `entry/src/main/ets/pages/PlayerPage.ets:218:19` | 'setVolume' has been deprecated. |
+| 82 | `entry/src/main/ets/pages/PlayerPage.ets:218:19` | To use this API, you need to apply for the permissions: ohos.permission.ACCESS_NOTIFICATION_POLICY |
+| 83 | `entry/src/main/ets/pages/PlayerPage.ets:218:29` | The system capacity of this api 'audio' is not supported on all devices |
+| 84 | `entry/src/main/ets/pages/PlayerPage.ets:470:44` | 'BEGIN' has been deprecated. |
+| 85 | `entry/src/main/ets/entryability/EntryAbility.ets:15:42` | Function may throw exceptions. Special handling is required. |
+| 86 | `entry/src/main/ets/views/LibraryBrowserView.ets:152:57` | 'getContext' has been deprecated. |
+| 87 | `entry/src/main/ets/views/LibraryBrowserView.ets:177:29` | 'getContext' has been deprecated. |
+| 88 | `entry/src/main/ets/views/LibraryBrowserView.ets:203:42` | 'getContext' has been deprecated. |
+| 89 | `entry/src/main/ets/views/LibraryBrowserView.ets:222:24` | 'getContext' has been deprecated. |
+| 90 | `entry/src/main/ets/pages/Index.ets:31:19` | 'getContext' has been deprecated. |
+| 91 | `entry/src/main/ets/pages/Index.ets:59:26` | 'getContext' has been deprecated. |
+| 92 | `entry/src/main/ets/pages/Index.ets:86:33` | 'getContext' has been deprecated. |

@@ -7,7 +7,7 @@ import { PlaybackIntent } from './common/PlaybackIntent';
 import { versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext } from './sources/synology/SynologyProtocol';
 
 import { sanitizeQueue, wrapQueue, unwrapQueue } from './common/QueueState';
-import { mediaSeekPosition, preferredDuration, retryAllowed } from './common/PlaybackTimeline';
+import { mediaSeekPosition, preferredDuration, retryAllowed, RetryBudget } from './common/PlaybackTimeline';
 
 let passed = 0;
 function equal(actual: unknown, expected: unknown): void {
@@ -148,4 +148,18 @@ rejects(()=>catalogNext({},0,101,100));
 rejects(()=>normalizeServer('https://example.test:65536'));
 rejects(()=>normalizeServer('https://example.test:0'));
 equal(normalizeServer('https://[::1]:5001'),'https://[::1]:5001');
+const budget = new RetryBudget();
+budget.begin(false);
+equal(budget.used(),0);
+equal(budget.consume(2),true);
+budget.begin(true);
+equal(budget.used(),1);
+equal(budget.consume(2),true);
+budget.begin(true);
+equal(budget.consume(2),false);
+equal(budget.used(),2);
+budget.begin(false);
+equal(budget.used(),0);
+equal(budget.consume(1),true);
+equal(budget.consume(1),false);
 console.log('Passed ' + passed + ' protocol/lifecycle assertions');

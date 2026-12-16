@@ -159,7 +159,9 @@ export struct LibraryBrowserView {
   private async restorePlayState(): Promise<void> {
     try {
       const token: string = this.accessToken;
-      const raw: string = await AppConfig.loadPlayState(getContext(this));
+      const ctx = CtxHolder.ctx;
+      if (ctx === null) { return; }
+      const raw: string = await AppConfig.loadPlayState(ctx);
       if (token !== AppStorage.get<string>('accessToken') || activeSource() !== 'jellyfin') { return; }
       if (raw.length === 0) {
         return;
@@ -184,7 +186,8 @@ export struct LibraryBrowserView {
 
   private savePlayState(tracks: TrackInfo[], index: number): void {
     const st = JSON.stringify({ path: [], queue: tracks, index: index });
-    AppConfig.savePlayState(getContext(this), st).catch((): void => {});
+    const ctx = CtxHolder.ctx;
+    if (ctx !== null) { AppConfig.savePlayState(ctx, st).catch((): void => {}); }
   }
 
 /** 首页层级定位：播放路径第一层是某个音乐库/文件夹时，滚动定位到它 */
@@ -210,7 +213,9 @@ export struct LibraryBrowserView {
 
   private async restoreSort(): Promise<void> {
     try {
-      const s = await AppConfig.loadSort(getContext(this));
+      const ctx = CtxHolder.ctx;
+      if (ctx === null) { return; }
+      const s = await AppConfig.loadSort(ctx);
       const k: string = s['sort_key'] ?? '';
       if (k.length > 0) {
         this.sortKey = k;
@@ -229,7 +234,8 @@ export struct LibraryBrowserView {
       this.sortKey = key;
       this.sortAsc = true;
     }
-    AppConfig.saveSort(getContext(this), this.sortKey, this.sortAsc).catch((): void => {});
+    const ctx = CtxHolder.ctx;
+    if (ctx !== null) { AppConfig.saveSort(ctx, this.sortKey, this.sortAsc).catch((): void => {}); }
     AppStorage.setOrCreate('sortKey', this.sortKey);
     AppStorage.setOrCreate('sortAsc', this.sortAsc);
     this.loadCurrent();

@@ -150,6 +150,7 @@ struct PlayerPage {
         usingCache: false,
         connectTimeout: 6000,
         readTimeout: 10000,
+        maxLimit: 4 * 1024 * 1024,
         expectDataType: http.HttpDataType.ARRAY_BUFFER
       });
       if (resp.responseCode < 200 || resp.responseCode >= 300 || (resp.result as ArrayBuffer).byteLength > 4 * 1024 * 1024) { throw new Error('Cover unavailable'); }

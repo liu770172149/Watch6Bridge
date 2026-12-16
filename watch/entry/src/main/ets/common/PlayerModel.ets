@@ -11,7 +11,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { CtxHolder } from './CtxHolder';
 import { SessionService } from './SessionService';
 import { PlaybackIntent } from './PlaybackIntent';
-import { mediaSeekPosition, preferredDuration, retryAllowed } from './PlaybackTimeline';
+import { mediaSeekPosition, preferredDuration, RetryBudget } from './PlaybackTimeline';
 import { NetBinder } from './NetBinder';
 import { AppConfig } from './AppConfig';
 import { MusicClient, activeSource } from './MusicClient';
@@ -49,7 +49,9 @@ export class PlayerModel {
   private avPlayer: media.AVPlayer | null = null;
   private ticker: number = -1;
   private chain: Promise<void> = Promise.resolve();
-  private retryCount: number = 0;
+  private retryBudget: RetryBudget = new RetryBudget();
+  private playerEpoch: number = -1;
+  private releaseChain: Promise<void> = Promise.resolve();
   private retryTimer: number = -1;
   private intent: PlaybackIntent = new PlaybackIntent();
   private netLostFlag: boolean = false;
@@ -63,7 +65,6 @@ export class PlayerModel {
   private lastGoodPos: number = 0;
   private playAfterSeekDone: boolean = false;
   private seekTarget: number = -1;
-  private resumeViaTicks: boolean = false;
   private timeOffset: number = 0;
 
 /** 播放入口：把切歌请求串进 Promise 链，保证快速连点时旧播放器一定先释放，不会多首同时播 */
@@ -71,27 +72,43 @@ export class PlayerModel {
    * 播放入口：把切歌请求串进 Promise 链，保证快速连点时旧播放器一定先释放，不会多首同时播。
    * resumeFrom > 0 表示断点续播（弱网重试/断网恢复时传入上次播放位置，避免从头播放导致进度与歌词全乱）。
    */
-  requestPlay(tracks: TrackInfo[], index: number, resumeFrom: number = -1): void {
+  requestPlay(tracks: TrackInfo[], index: number, resumeFrom: number = -1, automatic: boolean = false, serverOffset: boolean = false): void {
     if (index < 0 || index >= tracks.length) {
       return;
     }
-    if ((AppStorage.get<string>('accessToken') ?? '').length === 0) { return; }
+    const token: string = AppStorage.get<string>('accessToken') ?? '';
+    const server: string = AppStorage.get<string>('serverUrl') ?? '';
+    const source: string = activeSource();
+    if (token.length === 0) { return; }
     const epoch: number = this.intent.begin();
     this.cancelRetry();
-    if (resumeFrom < 0) { this.retryCount = 0; this.resumeViaTicks = false; }
+    this.retryBudget.begin(automatic);
     this.queue = tracks;
     this.index = index;
+    this.currentId = tracks[index].id;
+    this.trackName = tracks[index].name;
+    this.artistName = tracks[index].artist;
+    this.durationMs = tracks[index].durationMs;
+    this.positionMs = resumeFrom > 0 ? resumeFrom : 0;
+    this.lastGoodPos = this.positionMs;
+    this.errored = false;
     this.isPlaying = false;
     this.netLostFlag = false;
     this.chain = this.chain.then(async (): Promise<void> => {
-      if (this.intent.mayPlay(epoch)) { await this.doPlay(tracks, index, resumeFrom, epoch); }
-    }).catch((_error: Error): void => {
+      if (!this.intent.current(epoch)) { return; }
+      await this.releasePlayer();
+      SessionService.stop();
+      if (this.intent.mayPlay(epoch) && token === AppStorage.get<string>('accessToken') &&
+        server === AppStorage.get<string>('serverUrl') && source === activeSource()) {
+        await this.doPlay(tracks, index, resumeFrom, epoch, serverOffset);
+      }
+    }).catch(async (_error: Error): Promise<void> => {
       if (this.intent.current(epoch)) {
         this.isPlaying = false;
         this.errored = true;
         this.errorMsg = '播放初始化失败';
         this.intent.pause();
-        this.releasePlayer();
+        await this.releasePlayer();
         SessionService.stop();
       }
       hilog.warn(0x0001, TAG, 'play chain error');
@@ -102,7 +119,7 @@ export class PlayerModel {
    * 状态机：initialized(设置url后) 必须显式 prepare()；prepared 里取时长并 play；completed 按模式自动连播。
    * 时长兜底：AVPlayer 对 Jellyfin 转码流返回的 duration 不可靠（实测出现过 134217400 的垃圾值），
    * 不合理时改用曲目自带的 durationMs（Jellyfin RunTimeTicks 换算）。 */
-  private async doPlay(tracks: TrackInfo[], index: number, resumeFrom: number, epoch: number): Promise<void> {
+  private async doPlay(tracks: TrackInfo[], index: number, resumeFrom: number, epoch: number, serverOffset: boolean): Promise<void> {
     this.playAttemptAt = Date.now();
     const t0: TrackInfo = tracks[index];
     const token: string = AppStorage.get<string>('accessToken') ?? '';
@@ -117,15 +134,12 @@ export class PlayerModel {
       bitrate: AppStorage.get<number>('maxBitrate') ?? 128000,
       codec: AppStorage.get<string>('audioCodec') ?? 'mp3',
       resumeMs: resumeFrom,
-      serverOffset: this.resumeViaTicks
+      serverOffset: serverOffset
     });
     const startTicks: number = req.offsetMs * 10000;
-    this.resumeViaTicks = false;
     this.timeOffset = req.offsetMs;
     // 起流前确保已绑定到最优网络（Wi-Fi 优先），避免恢复播放/冷启动路径从未绑网而走蓝牙代理；
     // 传流地址用于判断服务器是否在内网——公网服务器会跳过"带感叹号"的不可用 Wi-Fi
-    await this.releasePlayer();
-    if (!this.intent.mayPlay(epoch)) { return; }
     await NetBinder.bindBest(server);
     if (!this.intent.mayPlay(epoch)) { return; }
     this.errorMsg = '';
@@ -134,6 +148,7 @@ export class PlayerModel {
     const p: media.AVPlayer = await media.createAVPlayer();
     if (!this.intent.mayPlay(epoch)) { await p.release(); return; }
     this.avPlayer = p;
+    this.playerEpoch = epoch;
 /** 播放错误处理：断网引起的错误提示等待恢复；偶发网络错误自动重试最多 2 次（间隔 1.5s）；重试耗尽才报最终错误 */
     p.on('error', (error: BusinessError): void => {
       if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
@@ -147,7 +162,7 @@ export class PlayerModel {
       if (!this.intent.wantsPlayback()) { return; }
       // token 失效（服务端 401）：重试无意义，提示重新登录并通知首页跳登录页
       if (error.message.indexOf('401') >= 0 || (source === 'audio_station' && error.message.indexOf('403') >= 0)) {
-        this.retryCount = 0;
+        this.retryBudget.begin(false);
         this.errorMsg = '登录已失效，请重新登录';
         const n: number = AppStorage.get<number>('authExpired') ?? 0;
         AppStorage.setOrCreate('authExpired', n + 1);
@@ -163,21 +178,20 @@ export class PlayerModel {
       const isTranscode: boolean = codec === 'aac';
       const maxRetry: number = isTranscode ? 1 : 2;
       const retryDelay: number = isTranscode ? 4000 : 1500;
-      if (retryAllowed(this.retryCount, maxRetry) && this.queue.length > 0 && this.index >= 0) {
-        this.retryCount += 1;
+      if (this.queue.length > 0 && this.index >= 0 && this.retryBudget.consume(maxRetry)) {
         this.errorMsg = '网络波动，自动重试中…';
         // currentTime 异常时回退到最后有效进度，避免从头播放
         const resumePos: number = this.positionMs > 0 ? this.positionMs :
           (this.lastGoodPos > 0 ? this.lastGoodPos : -1);
         hilog.warn(0x0001, TAG, 'error retry %{public}d from pos=%{public}d (code=%{public}d)',
-          this.retryCount, resumePos, error.code);
+          this.retryBudget.used(), resumePos, error.code);
         this.cancelRetry();
         this.retryTimer = setTimeout(() => {
           this.retryTimer = -1;
           if (!this.intent.mayPlay(epoch)) { return; }
           // 最后一次重试前先降网兜底（Wi-Fi 不通时切蜂窝/默认网），避免死绑在不可用的 Wi-Fi 上
           NetBinder.bindFallback().then((): void => {
-            if (this.intent.mayPlay(epoch)) { this.requestPlay(this.queue, this.index, resumePos); }
+            if (this.intent.mayPlay(epoch)) { this.requestPlay(this.queue, this.index, resumePos, true); }
           });
         }, retryDelay);
       } else {
@@ -227,7 +241,7 @@ export class PlayerModel {
           p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
         }
       } else if (state === 'playing') {
-        // 真正出声音才清零重试计数：prepared 只是起流成功，不代表能播完
+        // 同一次播放的自动重试预算不随 playing 事件重置。
         if (!this.intent.mayPlay(epoch)) { p.pause().catch((): void => {}); return; }
         this.isPlaying = true;
         this.startSession(epoch);
@@ -242,7 +256,7 @@ export class PlayerModel {
         this.isPlaying = false;
         SessionService.stop();
         if (this.intent.mayPlay(epoch)) { this.advance(true); }
-        if (!this.intent.wantsPlayback()) { this.releasePlayer(); }
+        if (!this.intent.wantsPlayback()) { this.lastGoodPos = 0; this.releasePlayer(); }
       }
     });
 /** seek 完成回调：断点续播等 seek 落位后再开始播放。
@@ -262,9 +276,8 @@ export class PlayerModel {
           this.queue.length > 0 && this.index >= 0) {
           // seek 未落位：改用 StartTimeTicks 重建流，让服务端从断点起转码
           hilog.warn(0x0001, TAG, 'seek missed, restart via StartTimeTicks from %{public}d', target);
-          if (source === 'jellyfin') {
-            this.resumeViaTicks = true;
-            this.requestPlay(this.queue, this.index, target);
+          if (source === 'jellyfin' && this.retryBudget.consume(2)) {
+            this.requestPlay(this.queue, this.index, target, true, true);
             return;
           }
           this.errorMsg = '此音频流不支持断点跳转，将从实际位置播放';
@@ -306,10 +319,12 @@ export class PlayerModel {
       // 卡顿看门狗：处于播放状态且进度有效、连续 4 秒没前进（约 2 次轮询），
       // 说明流已停滞但错误事件还没上来——主动从最后有效位置断点重连，比干等 error 恢复快。
       // 注意：positionMs 为 -1（无效）时不计为卡顿，避免误重连
-      if (this.resuming && Date.now() > this.resumeDeadline && this.intent.mayPlay(epoch)) {
+      if (this.intent.mayPlay(epoch) && ((this.resuming && Date.now() > this.resumeDeadline) ||
+        (!this.isPlaying && !this.errored && !this.resuming && Date.now() - this.playAttemptAt > 45000 &&
+        this.playerState !== 'paused'))) {
         this.resuming = false;
         this.playAfterSeekDone = false;
-        this.errorMsg = '断点恢复超时，请重试';
+        this.errorMsg = '准备或断点恢复超时，请重试';
         this.intent.pause();
         this.errored = true;
         this.releasePlayer();
@@ -329,18 +344,24 @@ export class PlayerModel {
           // 分级响应：冻结 6 秒先提示缓冲中并继续等待（弱网带宽回升大多能自愈，
           // 重连反而要丢弃全部缓冲且断点越深恢复代价越大）；
           // 冻结超过 40 秒才判定连接已死，走重连断点续播
-          if (this.stallCount >= 3 && this.retryCount < 2 &&
-            this.queue.length > 0 && this.index >= 0 && this.lastGoodPos > 0) {
+          if (this.stallCount >= 3 && this.queue.length > 0 && this.index >= 0) {
             if (this.stallCount < 20) {
               if (this.errorMsg.length === 0) {
                 this.errorMsg = '缓冲中，等待网络…';
               }
             } else {
-              this.retryCount += 1;
               this.stallCount = 0;
-              hilog.warn(0x0001, TAG, 'stall detected, reconnect from %{public}d', this.lastGoodPos);
-              this.errorMsg = '网络波动，自动重试中…';
-              this.requestPlay(this.queue, this.index, this.lastGoodPos);
+              if (this.retryBudget.consume(2)) {
+                this.errorMsg = '网络波动，自动重试中…';
+                this.requestPlay(this.queue, this.index, this.lastGoodPos, true);
+              } else {
+                this.errorMsg = '网络持续卡顿，请重试';
+                this.intent.pause();
+                this.errored = true;
+                this.isPlaying = false;
+                this.releasePlayer();
+                SessionService.stop();
+              }
             }
           }
         } else {
@@ -371,7 +392,7 @@ export class PlayerModel {
       this.errorMsg = '';
       if (this.queue.length > 0 && this.index >= 0) {
         const pos: number = this.positionMs > 0 ? this.positionMs : this.lastGoodPos;
-        this.requestPlay(this.queue, this.index, pos);
+        this.requestPlay(this.queue, this.index, pos, true);
       }
     };
   }
@@ -551,10 +572,10 @@ export class PlayerModel {
     this.intent.resume();
     this.netLostFlag = false;
     const p: media.AVPlayer | null = this.avPlayer;
-    if (p === null || this.errored || this.playerState === 'completed') {
+    if (p === null || !this.intent.current(this.playerEpoch) || this.errored || this.playerState === 'completed') {
       // 实例不存在或已处于 error 态（error 态的 AVPlayer 不能复用），重新起流
       if (this.queue.length > 0 && this.index >= 0) {
-        this.retryCount = 0;
+        this.retryBudget.begin(false);
         this.errored = false;
         const resumePos: number = this.playerState === 'completed' ? -1 : (this.lastGoodPos > 0 ? this.lastGoodPos : -1);
         this.requestPlay(this.queue, this.index, resumePos);
@@ -562,7 +583,8 @@ export class PlayerModel {
       return;
     }
     if (!this.isPlaying && (this.playerState === 'paused' || this.playerState === 'prepared')) {
-      p.play().catch((): void => { this.intent.pause(); this.errorMsg = '继续播放失败'; });
+      const epoch: number = this.playerEpoch;
+      p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.intent.pause(); this.errorMsg = '继续播放失败'; } });
     }
   }
 
@@ -573,7 +595,8 @@ export class PlayerModel {
     this.cancelRetry();
     const p: media.AVPlayer | null = this.avPlayer;
     if (p !== null && this.playerState === 'playing') { p.pause().catch((): void => {}); }
-    if (this.resuming) {
+    if (this.resuming || p === null || !this.intent.current(this.playerEpoch) ||
+      (this.playerState !== 'playing' && this.playerState !== 'paused')) {
       this.intent.stop();
       this.errored = true;
       this.releasePlayer();
@@ -597,8 +620,7 @@ export class PlayerModel {
     this.intent.stop();
     this.cancelRetry();
     this.netLostFlag = false;
-    this.retryCount = 0;
-    this.resumeViaTicks = false;
+    this.retryBudget.begin(false);
     this.lastGoodPos = 0;
     NetBinder.onLost = (): void => {};
     NetBinder.onAvailable = (): void => {};
@@ -615,6 +637,7 @@ export class PlayerModel {
     this.index = -1;
     await release;
     await this.chain;
+    await this.releaseChain;
   }
 
 /** 释放播放器：先清进度轮询，再 release AVPlayer 实例，异常静默（释放失败不影响后续播放） */
@@ -625,17 +648,17 @@ export class PlayerModel {
     }
     const p: media.AVPlayer | null = this.avPlayer;
     this.avPlayer = null;
+    this.playerEpoch = -1;
     this.playerState = 'idle';
     this.playAfterSeekDone = false;
     this.seekTarget = -1;
     this.resuming = false;
     if (p !== null) {
-      try {
-        await p.release();
-      } catch (error) {
-        hilog.warn(0x0001, TAG, 'release player failed');
-      }
+      this.releaseChain = this.releaseChain.then(async (): Promise<void> => {
+        try { await p.release(); } catch (error) { hilog.warn(0x0001, TAG, 'release player failed'); }
+      });
     }
+    await this.releaseChain;
   }
 }
 

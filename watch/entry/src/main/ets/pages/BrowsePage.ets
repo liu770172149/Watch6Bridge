@@ -9,6 +9,7 @@ import { MediaItem } from '../common/JellyfinClient';
 import { MusicClient, activeSource } from '../common/MusicClient';
 import { playerModel, PlayerModel, TrackInfo } from '../common/PlayerModel';
 import { AppConfig } from '../common/AppConfig';
+import { CtxHolder } from '../common/CtxHolder';
 import { NetBinder } from '../common/NetBinder';
 import { MenuPanel } from '../views/MenuPanel';
 
@@ -89,7 +90,8 @@ export struct BrowsePage {
     }
     AppStorage.setOrCreate('sortKey', this.sortKey);
     AppStorage.setOrCreate('sortAsc', this.sortAsc);
-    AppConfig.saveSort(getContext(this), this.sortKey, this.sortAsc).catch((): void => {});
+    const ctx = CtxHolder.ctx;
+    if (ctx !== null) { AppConfig.saveSort(ctx, this.sortKey, this.sortAsc).catch((): void => {}); }
     this.loadCurrent();
   }
 
@@ -113,7 +115,9 @@ export struct BrowsePage {
 /** 读取持久化的播放路径（上次播放歌曲所在的文件夹 id 链），用于进入页面时自动定位 */
   private async loadSavedPath(): Promise<void> {
     try {
-      const raw: string = await AppConfig.loadPlayState(getContext(this));
+      const ctx = CtxHolder.ctx;
+      if (ctx === null) { return; }
+      const raw: string = await AppConfig.loadPlayState(ctx);
       if (raw.length > 0) {
         const st = JSON.parse(raw) as RawPlayState;
         this.savedPath = st.path ?? [];
@@ -154,7 +158,8 @@ export struct BrowsePage {
     // path 记录的是"歌曲所在的文件夹 id 链"（含当前文件夹，即本页的 pathIds），
     // 浏览页按前缀匹配：中间层定位下一级文件夹，最后一层定位歌曲本身
     const st = JSON.stringify({ path: this.pathIds, queue: tracks, index: index });
-    AppConfig.savePlayState(getContext(this), st).catch((): void => {});
+    const ctx = CtxHolder.ctx;
+    if (ctx !== null) { AppConfig.savePlayState(ctx, st).catch((): void => {}); }
   }
 
 /** 层级定位：当前页面 id 链是播放路径的前缀时 ——

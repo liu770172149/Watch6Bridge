@@ -1,4 +1,5 @@
 import { AppConfig } from '../common/AppConfig';
+import { CtxHolder } from '../common/CtxHolder';
 import { AuthResult } from '../common/JellyfinClient';
 import { MusicClient, activeSource } from '../common/MusicClient';
 import { ServerConfigView } from '../views/ServerConfigView';
@@ -28,7 +29,8 @@ struct Index {
     this.serverUrl = '';
     this.clearCredentials();
     try {
-      const ctx = getContext(this);
+      const ctx = CtxHolder.ctx;
+      if (ctx === null) { throw new Error('Context unavailable'); }
       const cfg = await AppConfig.load(ctx);
       this.serverUrl = cfg['server_url'] ?? '';
       const codec = await AppConfig.loadCodec(ctx);
@@ -56,7 +58,8 @@ struct Index {
   private onServerDone(url: string): void {
     if (this.stage !== 'server') { return; }
     this.serverUrl = url;
-    AppConfig.saveServer(getContext(this), url).catch((): void => {});
+    const ctx = CtxHolder.ctx;
+    if (ctx !== null) { AppConfig.saveServer(ctx, url).catch((): void => {}); }
     AppStorage.setOrCreate('serverUrl', url);
     this.stage = 'login';
   }
@@ -83,7 +86,8 @@ struct Index {
     AppStorage.setOrCreate('overlayOpen', false);
     try {
       await playerModel.stop();
-      await AppConfig.clearAuth(getContext(this));
+      const ctx = CtxHolder.ctx;
+      if (ctx !== null) { await AppConfig.clearAuth(ctx); }
     } catch (error) {}
     if (token.length > 0 && server.length > 0) {
       try {

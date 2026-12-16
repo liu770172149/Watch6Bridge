@@ -5,14 +5,14 @@ import { CtxHolder } from '../common/CtxHolder';
 import { NetBinder } from '../common/NetBinder';
 import { AppConfig } from '../common/AppConfig';
 import { playerModel } from '../common/PlayerModel';
-import { MusicClient, activeSource } from '../common/MusicClient';
+import { MusicClient } from '../common/MusicClient';
 
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     CtxHolder.ctx = this.context;
-    this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
+    try { this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET); } catch (error) {}
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     NetBinder.bindBest();
     AppConfig.loadDeviceId(this.context).then((id: string): void => {
@@ -22,14 +22,15 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     NetBinder.unwatch();
-    playerModel.stop();
+    playerModel.stop().catch((): void => {});
     const server: string = AppStorage.get<string>('serverUrl') ?? '';
     const token: string = AppStorage.get<string>('accessToken') ?? '';
     if (server.length > 0 && token.length > 0) {
-      try { const client = new MusicClient(server); client.setToken(token); client.logout(); } catch (error) {}
+      try { const client = new MusicClient(server); client.setToken(token); client.logout().catch((): void => {}); } catch (error) {}
     }
     AppStorage.setOrCreate('accessToken', '');
     AppStorage.setOrCreate('userId', '');
+    CtxHolder.ctx = null;
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onDestroy');
   }
 

@@ -123,6 +123,7 @@ export class JellyfinClient {
           resolve();
         }, 800);
       });
+      if (this.accessToken.length > 0 && (this.accessToken !== AppStorage.get<string>('accessToken') || this.serverUrl !== AppStorage.get<string>('serverUrl'))) { throw new Error('会话已更换'); }
       return await this.doRequest(path, method, extraData);
     }
   }
@@ -219,7 +220,7 @@ export class JellyfinClient {
     const raw = JSON.parse(await this.request(`/UserViews?userId=${encodeURIComponent(userId)}`, http.RequestMethod.GET)) as RawViews;
     const out: LibraryView[] = [];
     for (const it of raw.Items ?? []) {
-      out.push({ id: it.Id ?? '', name: it.Name ?? '', collectionType: it.CollectionType ?? '' });
+      if (typeof it.Id === 'string' && it.Id.length > 0) { out.push({ id: it.Id, name: it.Name ?? '', collectionType: it.CollectionType ?? '' }); }
     }
     return out;
   }
@@ -233,6 +234,7 @@ export class JellyfinClient {
     const raw = JSON.parse(await this.request(path, http.RequestMethod.GET)) as RawItems;
     const out: MediaItem[] = [];
     for (const it of raw.Items ?? []) {
+      if (typeof it.Id !== 'string' || it.Id.length === 0) { continue; }
       const artists: string = it.AlbumArtist ?? (it.Artists ? it.Artists.join(', ') : '');
       out.push({
         id: it.Id ?? '',

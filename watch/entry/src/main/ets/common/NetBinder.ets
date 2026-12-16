@@ -37,14 +37,17 @@ export class NetBinder {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (): void => {
         NetBinder.bindBest().then((): void => {
-          if (NetBinder.watcher === conn) { NetBinder.onAvailable(); }
+          if (NetBinder.watcher === conn && NetBinder.boundId >= 0) { NetBinder.onAvailable(); }
         });
       });
       conn.on('netLost', (net: connection.NetHandle): void => {
         if (NetBinder.watcher !== conn) { return; }
         if (NetBinder.boundId !== -1 && net.netId !== NetBinder.boundId) { return; }
+        NetBinder.boundId = -1;
         NetBinder.onLost();
-        NetBinder.bindBest();
+        NetBinder.bindBest().then((): void => {
+          if (NetBinder.watcher === conn && NetBinder.boundId >= 0 && NetBinder.boundId !== net.netId) { NetBinder.onAvailable(); }
+        });
       });
       NetBinder.watcher = conn;
       conn.register((error: BusinessError): void => {
@@ -138,6 +141,7 @@ export class NetBinder {
           }
           NetBinder.bound = '默认';
         } catch (error) {
+          NetBinder.boundId = -1;
           NetBinder.bound = '无网络';
         }
         return;
@@ -147,6 +151,7 @@ export class NetBinder {
       NetBinder.bound = label;
       hilog.info(0x0001, TAG, 'bound to %{public}s', NetBinder.bound);
     } catch (error) {
+      NetBinder.boundId = -1;
       hilog.warn(0x0001, TAG, 'bindBest failed');
     }
   }

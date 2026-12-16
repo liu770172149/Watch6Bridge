@@ -17,6 +17,7 @@ export class SessionService {
   private static session: avSession.AVSession | null = null;
   private static bgStarted: boolean = false;
   private static ready: boolean = false;
+  private static generation: number = 0;
   private static chain: Promise<void> = Promise.resolve();
   private static ctx: common.UIAbilityContext | null = null;
 
@@ -27,8 +28,9 @@ export class SessionService {
    *    ohos.permission.KEEP_BACKGROUND_RUNNING，否则报 201 Permission denied（后台被杀的根因） */
   static async init(ctx: common.UIAbilityContext, onPlay: () => void, onPause: () => void, onPlayNext: () => void,
     onPlayPrev: () => void): Promise<void> {
+    const generation: number = SessionService.generation;
     SessionService.chain = SessionService.chain.then((): Promise<void> =>
-      SessionService.start(ctx, onPlay, onPause, onPlayNext, onPlayPrev));
+      generation === SessionService.generation ? SessionService.start(ctx, onPlay, onPause, onPlayNext, onPlayPrev) : Promise.resolve());
     return SessionService.chain;
   }
 
@@ -86,6 +88,7 @@ export class SessionService {
   }
 
   static stop(): void {
+    SessionService.generation += 1;
     SessionService.chain = SessionService.chain.then((): Promise<void> => SessionService.cleanup());
   }
 

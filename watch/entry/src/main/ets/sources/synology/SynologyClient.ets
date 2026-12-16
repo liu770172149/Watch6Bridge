@@ -72,6 +72,7 @@ export class SynologyClient {
   private static signalExpired(session: SynologySession): void {
     if (SynologyClient.session === session) {
       SynologyClient.session = null;
+      AppStorage.setOrCreate('synologyMp3', false);
       if (AppStorage.get<string>('musicSource') === 'audio_station' &&
         AppStorage.get<string>('serverUrl') === session.server &&
         AppStorage.get<string>('accessToken') === session.sid) {
@@ -123,6 +124,7 @@ export class SynologyClient {
       const info = await this.authed(INFO, 6, 'getinfo', {});
       session.mp3 = Array.isArray(info.transcode_capability) && info.transcode_capability.indexOf('mp3') >= 0;
       AppStorage.setOrCreate('synologyMp3', session.mp3);
+      if (!session.mp3 && AppStorage.get<string>('audioCodec') === 'mp3') { AppStorage.setOrCreate('audioCodec', 'raw'); }
     } catch (error) {
       await this.logout();
       throw new Error('无法访问 Audio Station，请检查应用权限');
