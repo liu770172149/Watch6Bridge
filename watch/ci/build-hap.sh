@@ -23,6 +23,9 @@ if [[ -e build-profile.json5 ]]; then
 fi
 cp build-profile.json5.example build-profile.json5
 trap 'rm -f build-profile.json5' EXIT
+if [[ ! -f "$HOME/.npmrc" ]]; then
+  printf 'registry=https://registry.npmjs.org/\n' > "$HOME/.npmrc"
+fi
 ohpm install --all
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 # No signed artifacts, profiles, SDK files, logs or credential material are uploaded.

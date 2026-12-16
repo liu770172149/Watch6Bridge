@@ -31,3 +31,7 @@ watch-hap.yml 只在 dev/watch-music 的 watch/ 变更或该分支的手动触�
 - 源码 d739037e，HAP run [49760650962](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650962) checkout 成功，官方 SDK 配置预检失败（exit 1）；下载、编译和上传步骤跳过。没有 ArkTS 编译错误可供定位，也没有 HAP 产物。
 - 协议与生命周期 run [49760650901](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650901) 成功，TypeScript 5.8.3，37 项断言通过。
 - 配置两项仓库 Secret 后重跑最新 26.0.1.450 提交对应的 HAP run，不能重跑旧版工具链提交。
+
+## 第二次构建日志
+
+Run 49762565805 attempt 2：下载校验成功，CLI 版本符合预期。修复 00303137 与 00308003：官方 all-in-one CLI 使用内置 Hvigor 插件，不需要参考工程的两个 file: 依赖；构建脚本仅在用户 .npmrc 不存在时创建公共 npm registry 配置。不改写现有 .npmrc，不写入凭证。

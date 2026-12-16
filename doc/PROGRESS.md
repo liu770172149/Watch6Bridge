@@ -2,6 +2,8 @@
 
 ## 当前音乐工作线（2026-12-16）
 
+- HAP run 49762565805 attempt 2：官方 CLI 下载、SHA-256、解压及 JDK 21 成功，实际 Node 24.14.1 / ohpm 26.0.1.220 / Hvigor 6.26.22。Hvigor 初始化失败 00303137（缺少用户 .npmrc）及 00308003（旧 file:hvigor 依赖路径不存在）；按构建器建议移除两个旧依赖，使用官方工具包内置插件，并为无配置的 runner 创建仅含公共 registry 的 .npmrc。尚未进入 ArkTS 源码检查。
+
 - 所有者提供 Linux x64 CLI 26.0.1.450 官方下载链接与 SHA-256。依据官方 26.0.1 Release 配套表将 CI 与构建模型更新为 26.0.1 / Hvigor 6.26.22 / ohpm 26.0.1.220。compileSdkVersion 26.0.1，最低兼容和目标保持 26.0.0。链接有重复查询参数，需核对；连接不具备 Secrets 写入权限，待所有者保存两项 Secret 后下载校验和实际编译。未公开下载凭证。
 
 - 新增 WATCH 6 独立 unsigned HAP 构建脚本与 Actions，锁定官方 CLI 26.0.0.865 / Hvigor 6.26.9 / JDK 21。需要所有者提供官网有效下载 URL 与独立核验 SHA-256（repository secrets），未得到 SDK 时预检明确失败；不发布、不签名。
