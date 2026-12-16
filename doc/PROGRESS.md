@@ -13,6 +13,8 @@
 
 ## 已有证据
 
+- 2026-12-16：v0.1.2-dev 源码 `7555a3e` 的 [GitHub Actions 49745194185](https://github.com/liu770172149/Watch6Bridge/actions/runs/49745194185) build、publish 均 success；单元测试任务、APK v2 签名、SHA-256 校验通过，日志 BUILD SUCCESSFUL in 3m 18s。已发布 [android-dev-8.1-7555a3e8](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-8.1-7555a3e8)，APK 26172409 字节，SHA-256 `4947ea7af543e34fa68bec98f86b7e76ed1ad143c217178b9d215f71616e238c`。11 项新增测试方法；Shizuku 授权、UMS 声明权限、通知快照均待真机验证，不代表 UMS 数据可读。
+
 - 2026-12-16：v0.1.2-dev 新增官方 Shizuku API/provider 13.1.5 可选授权、UID 与远程权限检查、UMS Provider 声明诊断、Dhizuku 安装检测、公开通知扩展字段及前台 60 秒快照比较。只检查声明权限，不查询私有 UMS 数据、不执行命令、不绕过访问控制。快照仅比较允许的结构化字段和存在性，不比较原文。11 项新增合成测试，云端和真机结果待确认。
 
 - 2026-12-16：用户提交 v0.1.1-dev 高德导航三张真机截图，ColorOS 流体云依次显示直行 90 米、直行 74 米、右转 42 米；三张截图普通通知发布/更新均为 1、撤销 0、标题 1、正文 1、展开正文 0、进度 1，导航状态变化 0、重复 0、未识别 1。证实本次测试区间普通通知回调未反映流体云变化，现有三字段解析未成功。不能据此断定所有普通通知字段或公开 API 均不可用。尚未验证导航结束撤销。截图未入库。

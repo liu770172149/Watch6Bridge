@@ -72,3 +72,7 @@
 3. Dhizuku 仅检查安装，不请求设备所有者权限。
 4. 安全环境开启高德步行导航，回到 Watch6Bridge 勾选高德，开启 60 秒快照。记录扩展字段、回调次数、快照成功/变化/失败、流体云变化。离开页面停止；取消勾选或断开清空。只比较字段存在性及结构化结果，不保存原文或 OEM JSON。
 5. 未识别原文改变可能不计为结构化变化；不可据此认定原文未变。无真机证据前不能声称 UMS 数据可读。
+
+## v0.1.2-dev 云端结果
+
+- 2026-12-16：v0.1.2-dev 源码 `7555a3e` 的 [GitHub Actions 49745194185](https://github.com/liu770172149/Watch6Bridge/actions/runs/49745194185) build、publish 均 success；单元测试任务、APK v2 签名、SHA-256 校验通过，日志 BUILD SUCCESSFUL in 3m 18s。已发布 [android-dev-8.1-7555a3e8](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-8.1-7555a3e8)，APK 26172409 字节，SHA-256 `4947ea7af543e34fa68bec98f86b7e76ed1ad143c217178b9d215f71616e238c`。11 项新增测试方法；Shizuku 授权、UMS 声明权限、通知快照均待真机验证，不代表 UMS 数据可读。
