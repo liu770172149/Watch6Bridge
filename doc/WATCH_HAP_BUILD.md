@@ -35,3 +35,10 @@ watch-hap.yml 只在 dev/watch-music 的 watch/ 变更或该分支的手动触�
 ## 第二次构建日志
 
 Run 49762565805 attempt 2：下载校验成功，CLI 版本符合预期。修复 00303137 与 00308003：官方 all-in-one CLI 使用内置 Hvigor 插件，不需要参考工程的两个 file: 依赖；构建脚本仅在用户 .npmrc 不存在时创建公共 npm registry 配置。不改写现有 .npmrc，不写入凭证。
+
+
+## 首次成功构建（2026-12-16）
+
+- HAP 首次成功：源码 8abe85f，run [49763835009](https://github.com/liu770172149/Watch6Bridge/actions/runs/49763835009)，官方 Linux CLI 26.0.1.450 下载 SHA-256 校验通过；JDK 21、Node 24.14.1、ohpm 26.0.1.220、Hvigor 6.26.22；CompileArkTS 通过，BUILD SUCCESSFUL in 7 s 804 ms。Artifact [16982166491](https://github.com/liu770172149/Watch6Bridge/actions/runs/49763835009/artifacts/16982166491) 已下载复核；未签名 HAP 505926 bytes，SHA-256 e5e37fd364ce8259d0c06091c37a33af6aab683e6e5687ef786d3a56ab0e3dba，与包内摘要一致；module.json 设备 wearable、包名 io.github.liu770172149.watch6bridge、版本 0.2.0-dev、兼容/目标 API 26。ZIP 校验通过。Artifact 2026-12-23 到期。协议 run 49763835309：37 项断言通过。93 条 ArkTS 警告（异常处理、弃用 API、设备能力与 ACCESS_NOTIFICATION_POLICY 等），工具链 pnpm 安装报告 1 个 high severity vulnerability，具体依赖与影响待核查，不能视为零风险。未签名，未安装/真机播放，Audio Station 业务和 Navidrome 未接入。
+
+旧版配置错误 00303137、00308003、00303038 已解决：初始化 .npmrc，移除失效依赖并保留 dependencies: {}。后续从实际警告及真机结果推进；不增加不必要权限，不盲目升级官方工具链依赖。
