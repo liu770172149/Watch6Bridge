@@ -5,7 +5,7 @@
 此工程尚未编译，不包含 HTTPS 服务或业务解析器。
 
 1. 使用 Android Studio 打开本目录，安装 Android SDK 36，选择 JDK 17。
-2. 首次使用可信的本地 Gradle 8.13 安装生成 Wrapper（此提交没有 Wrapper 二进制或脚本）：`gradle wrapper --gradle-version 8.13 --distribution-type bin`。
+2. 已提交 Gradle 官方 8.13 Wrapper（脚本、JAR、分发包 SHA-256）；无需预装 Gradle。首次构建会下载 Gradle 8.13。详见 `gradle/wrapper/README.md`。
 3. Windows：`gradlew.bat :app:testDebugUnitTest :app:assembleDebug`；其他平台：`./gradlew :app:testDebugUnitTest :app:assembleDebug`。
 4. 使用 SDK Platform-Tools 的 adb 或 Android Studio Run 安装；APK 预期路径 `app/build/outputs/apk/debug/app-debug.apk`。
 5. 在首页确认系统版本，按需要打开通知访问权限。等待服务连接后才勾选美团、饿了么或高德。
