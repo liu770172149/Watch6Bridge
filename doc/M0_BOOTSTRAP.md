@@ -58,3 +58,9 @@
 ## v0.1.1-dev 云端结果
 
 - 2026-12-16：v0.1.1-dev 源码 `3063d61` 的 [GitHub Actions 49741008128](https://github.com/liu770172149/Watch6Bridge/actions/runs/49741008128) build 和 publish 均 success，日志确认单元测试任务通过、BUILD SUCCESSFUL、v2 APK 签名及 SHA-256 校验。已发布 [android-dev-7.1-3063d61b](https://github.com/liu770172149/Watch6Bridge/releases/tag/android-dev-7.1-3063d61b)，APK 26040927 字节，SHA-256 `987c9b060adf4b59036d454ebba4376e5600da038e3dd2690394449ac1f5afd8`。新增 16 项测试方法，原有 3 项保留；未做新版真机验证。
+
+## v0.1.1-dev 真机导航失败记录
+
+2026-12-16：用户提交 v0.1.1-dev 高德导航三张真机截图，ColorOS 流体云依次显示直行 90 米、直行 74 米、右转 42 米；三张截图普通通知发布/更新均为 1、撤销 0、标题 1、正文 1、展开正文 0、进度 1，导航状态变化 0、重复 0、未识别 1。证实本次测试区间普通通知回调未反映流体云变化，现有三字段解析未成功。不能据此断定所有普通通知字段或公开 API 均不可用。尚未验证导航结束撤销。截图未入库。
+
+后续建议（未实现）：在普通通知授权范围内验证 `EXTRA_SUB_TEXT`、`EXTRA_TITLE_BIG`、`EXTRA_SHORT_CRITICAL_TEXT`、promoted/ongoing 元数据以及公开通知 Bundle 中已知 OEM 扩展字段的存在性。显式开启短时前台诊断，使用 `getActiveNotifications()` 比较选中高德的结构化快照变化；只保存内存计数、字段类型/长度区间和允许的导航字段，不保存原始通知、地址、坐标或完整 JSON。独立记录回调与主动快照统计。若仍无更新，研究官方开放接口或用户主动授权的可访问 UI 数据，单独评估可行性，不直接引入 WatchLink 的 UMS 宿主注入或私有 Provider 访问，不改变首版免 Root 边界。
