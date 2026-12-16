@@ -1,11 +1,23 @@
 package io.github.liu770172149.watch6bridge.notification
 
 import android.app.Notification
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import io.github.liu770172149.watch6bridge.navigation.NavigationParser
+import java.security.MessageDigest
+import java.security.SecureRandom
 
-/** 仅诊断字段是否存在，不读取字段值，不日志记录，不同步，不枚举旧通知。 */
+/** No raw text, key, or exception is logged, persisted or transmitted. */
 class BridgeNotificationService : NotificationListenerService() {
+    private val salt = ByteArray(32).also { SecureRandom().nextBytes(it) }
+
+    private fun opaqueKey(sbn: StatusBarNotification): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(salt)
+        return digest.digest(sbn.key.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
     override fun onListenerConnected() {
         Diagnostics.store.connectionChanged(true)
     }
@@ -20,23 +32,31 @@ class BridgeNotificationService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        Diagnostics.store.posted(sbn.packageName) {
-            // 个别第三方 Bundle 可能无法解包；丢弃字段诊断，绝不输出异常内容。
+        Diagnostics.store.observe(sbn.packageName) { source ->
+            val key = if (source == Source.AMAP) opaqueKey(sbn) else null
+            val now = SystemClock.elapsedRealtime()
             try {
                 val extras = sbn.notification.extras
-                FieldPresence(
+                val fields = FieldPresence(
                     title = extras?.containsKey(Notification.EXTRA_TITLE) == true,
                     text = extras?.containsKey(Notification.EXTRA_TEXT) == true,
                     bigText = extras?.containsKey(Notification.EXTRA_BIG_TEXT) == true,
                     progress = extras?.containsKey(Notification.EXTRA_PROGRESS) == true
                 )
+                // Only explicitly selected AMap is allowed to read the three standard text fields.
+                val guidance = if (source == Source.AMAP) NavigationParser.parse(
+                    extras?.getCharSequence(Notification.EXTRA_TITLE),
+                    extras?.getCharSequence(Notification.EXTRA_TEXT),
+                    extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                ) else null
+                NotificationObservation(fields, key, guidance, now)
             } catch (_: RuntimeException) {
-                FieldPresence()
+                NotificationObservation(FieldPresence(), key, null, now)
             }
         }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        Diagnostics.store.removed(sbn.packageName)
+        Diagnostics.store.removed(sbn.packageName) { opaqueKey(sbn) }
     }
 }

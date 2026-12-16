@@ -18,8 +18,7 @@ concurrency:
 
 jobs:
   build:
-    # The first release reuses the already verified APK; subsequent pushes build normally.
-    if: github.ref == 'refs/heads/dev/m0-bootstrap' && (github.event_name != 'push' || github.event.before != 'b641d8a5016b6bae0b2cd9805f1621fbc585cd8e')
+    if: github.ref == 'refs/heads/dev/m0-bootstrap'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -79,15 +78,15 @@ jobs:
 
   publish:
     needs: build
-    if: ${{ always() && !cancelled() && github.ref == 'refs/heads/dev/m0-bootstrap' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && github.event_name == 'push' && github.event.before == 'b641d8a5016b6bae0b2cd9805f1621fbc585cd8e')) }}
+    if: ${{ needs.build.result == 'success' && github.ref == 'refs/heads/dev/m0-bootstrap' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
       contents: read
     env:
-      SOURCE_SHA: ${{ needs.build.result == 'skipped' && '492283cb9c26ff4f0b276c726ba04fffad669208' || github.sha }}
-      SOURCE_RUN: ${{ needs.build.result == 'skipped' && '49737048913' || github.run_id }}
+      SOURCE_SHA: ${{ github.sha }}
+      SOURCE_RUN: ${{ github.run_id }}
     steps:
       - name: Check release authorization
         env:
@@ -120,11 +119,11 @@ jobs:
           cat > release-notes.md <<EOF
           Watch6Bridge Android 开发测试版（Debug APK）。
 
-          - 首要验证设备：一加 12 / ColorOS 16；尚未完成真机验收。
+          - 首要验证设备：一加 12 / ColorOS 16；本构建尚未完成真机验收。
           - APK 构建、单元测试和签名校验已通过。
           - 源码提交：\`${SOURCE_SHA}\`
           - 原始构建：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN}
-          - 当前阶段为 M0，仅通知能力诊断；尚不包含手表同步功能。
+          - 当前阶段为 M0，包含高德结构化导航诊断（真机字段值待验证）；尚不包含手表同步功能。
           - 该 APK 使用云端调试签名，不保证与其他构建签名一致；不匹配时需先备份并卸载旧调试包。
 
           直接下载 Watch6Bridge-debug.apk 安装；SHA256SUMS.txt 可用于校验。

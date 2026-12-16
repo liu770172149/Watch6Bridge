@@ -30,3 +30,7 @@ ColorOS 16 的通知授权、锁屏、后台调度和通知可见性均需真机
 首次发布任务 49737950692 已成功下载并校验 APK，但创建 Release 返回 403。由于开发分支含 main 尚未收录的 workflow 文件，GitHub 的 GITHUB_TOKEN 不具备创建指向该提交的新 release 标签所需的 Workflows 写权限。参见 https://docs.github.com/en/rest/releases/releases#create-a-release 。
 
 由仓库所有者在 GitHub 创建仅授权 Watch6Bridge 的 fine-grained PAT，设置 Contents 和 Workflows 为 Read and write，选择适当过期时间；将其保存在仓库 Actions secret `WATCH6BRIDGE_RELEASE_TOKEN`。不要把 token 发送给聊天助手或提交 Git。发布 job 专用该 secret，构建 job 继续使用默认只读 token。配置后重新运行最新失败的发布 job（Re-run failed jobs）。首次重试仍复用已通过的构建 49737048913。若 token 过期或撤销，需更新 secret。
+
+## v0.1.1-dev 导航诊断
+
+仅高德被主动勾选且监听已连接时，短暂读取标准通知标题、正文、展开正文。输出固定方向枚举、状态和有限距离，未识别/冲突不猜测；不读取道路名称、通知原文不保存、不记录日志、不联网。通知身份采用进程内随机盐摘要，状态全部在内存中。重复同键同状态只更新确认时间；同键无法解析时隐藏旧指令，其他通知撤销不影响当前卡片。30 秒未确认新通知隐藏旧指令，非导航结束证明。取消勾选、停止或断开监听清空。测试仅用合成样例。升级可能因临时 Debug 签名不同需卸载旧包后安装，再授权通知。
