@@ -34,9 +34,14 @@ struct PlayerPage {
   private crownMaxVol: number = 15;
   private volHideTimer: number = -1;
   private lastTrackId: string = '';
+  private coverEpoch: number = 0;
+  private coverLoading: boolean = false;
+  private visible: boolean = false;
   private playlistScroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
+    this.visible = true;
+    this.lastTrackId = '';
     this.startUiTicker();
     this.audioMgr.getVolume(audio.AudioVolumeType.MEDIA).then((v: number): void => {
       this.crownVol = v;
@@ -48,6 +53,10 @@ struct PlayerPage {
   }
 
   aboutToDisappear(): void {
+    this.visible = false;
+    this.coverEpoch += 1;
+    this.coverLoading = false;
+    this.releaseCover();
     this.stopUiTicker();
     if (this.volHideTimer >= 0) {
       clearTimeout(this.volHideTimer);
@@ -83,7 +92,11 @@ struct PlayerPage {
         this.lastTrackId = playerModel.currentId;
         this.coverFail = false;
         this.coverRetry = 0;
-        this.coverPixelMap = null;
+        this.coverEpoch += 1;
+        this.coverLoading = false;
+        this.releaseCover();
+      }
+      if (!this.coverLoading && this.coverPixelMap === null && !this.coverFail) {
         this.loadCover();
       }
     }, 1000);
@@ -106,33 +119,47 @@ struct PlayerPage {
 
 /** 带认证头下载封面并转为 PixelMap（Image 组件无法携带自定义请求头，Jellyfin 12 起必须头认证）。
    * 切歌时由 uiTicker 触发；失败重试 2 次后显示占位图标 */
+  private releaseCover(): void {
+    const old = this.coverPixelMap;
+    this.coverPixelMap = null;
+    if (old !== null) { old.release().catch((): void => {}); }
+  }
+
   private async loadCover(): Promise<void> {
-    if (this.player.currentId.length === 0 || this.coverRetry >= 3) {
-      if (this.coverRetry >= 3) {
-        this.coverFail = true;
-      }
-      return;
-    }
-    const url: string = `${this.coverUrl()}&r=${this.coverRetry}`;
+    if (!this.visible || this.coverLoading || this.player.currentId.length === 0 || this.accessToken.length === 0) { return; }
+    if (this.coverRetry >= 3) { this.coverFail = true; return; }
+    const epoch: number = this.coverEpoch;
+    const trackId: string = this.player.currentId;
+    this.coverLoading = true;
+    const req: http.HttpRequest = http.createHttp();
+    let source: image.ImageSource | null = null;
     try {
-      const req: http.HttpRequest = http.createHttp();
-      const resp: http.HttpResponse = await req.request(url, {
+      const resp: http.HttpResponse = await req.request(this.coverUrl(), {
         method: http.RequestMethod.GET,
         header: { 'Authorization': buildAuthHeader(this.accessToken) },
         connectTimeout: 6000,
         readTimeout: 10000,
         expectDataType: http.HttpDataType.ARRAY_BUFFER
       });
-      if (resp.responseCode >= 200 && resp.responseCode < 300) {
-        const buf: ArrayBuffer = resp.result as ArrayBuffer;
-        const src: image.ImageSource = image.createImageSource(buf);
-        const pm: image.PixelMap = await src.createPixelMap();
-        this.coverPixelMap = pm;
-      } else {
-        this.coverRetry += 1;
+      if (resp.responseCode < 200 || resp.responseCode >= 300) { throw new Error('Cover unavailable'); }
+      if (this.coverEpoch !== epoch || !this.visible || this.player.currentId !== trackId) { return; }
+      source = image.createImageSource(resp.result as ArrayBuffer);
+      const pm: image.PixelMap = await source.createPixelMap();
+      if (this.coverEpoch !== epoch || !this.visible || this.player.currentId !== trackId) {
+        await pm.release();
+        return;
       }
+      this.releaseCover();
+      this.coverPixelMap = pm;
     } catch (error) {
-      this.coverRetry += 1;
+      if (this.coverEpoch === epoch) {
+        this.coverRetry += 1;
+        this.coverFail = this.coverRetry >= 3;
+      }
+    } finally {
+      req.destroy();
+      if (source !== null) { try { await source.release(); } catch (error) {} }
+      if (this.coverEpoch === epoch) { this.coverLoading = false; }
     }
   }
 

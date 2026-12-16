@@ -1,13 +1,27 @@
-# WATCH 6 HAP 构建预研
+# WATCH 6 HAP 构建
 
-华为官方 DevEco Studio 26.0.0 / HarmonyOS 26.0.0 SDK 支持 API 26；官方命令行工具含 SDK，26.0.0+ 推荐 JDK 21。参考 https://developer.huawei.com/consumer/en/doc/doccenter-deveco-studio/ide-command-line-building-app 和 https://developer.huawei.com/consumer/en/doc/harmonyos-releases/deveco-studio-new-features-2600/ 。
+锁定华为官方 Linux x64 Command Line Tools 26.0.0.865（2026-10-31 Patch），HarmonyOS 26.0.0 Release SDK、Hvigor 6.26.9、ohpm 26.0.0.630、Node 24.14.1，JDK 21。官方资料：
 
-优先使用官方 DevEco Studio 或 Command Line Tools，按对应版本文档配置 DEVECO_SDK_HOME、Node.js、ohpm、Hvigor。不要用未知来源 SDK 或 OpenHarmony SDK 替代目标 HarmonyOS SDK。FinTune 的 file:hvigor 与 file:hvigor-ohos-plugin 依赖需要对应工具链；未迁移 1.18MB 参考 wrapper JS，优先使用官方命令行工具。先核对 hvigorw --version、ohpm --version、API 26 SDK，使用 IDE 生成的本地 build-profile.json5。
+- https://developer.huawei.com/consumer/cn/doc/harmonyos-releases/deveco-studio-new-features-2600/
+- https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/ide-command-line-building-app/
+- https://developer.huawei.com/consumer/cn/download/command-line-tools-for-hmos
 
-当前云端无已验证 API 26 工具链，不能声称 HAP 编译成功。可考虑专用受信任 runner；公开仓库不得运行不可信 PR 的带密钥任务。先完成无签名编译，再在受信任设备签名，不上传证书私钥、不公开设备授权 Profile，不复用 Android 发布 PAT。HAP 安装需匹配包名、设备及签名。签名与发布独立验收。
+官方 Linux 环境要求 glibc >= 2.28，内存至少 8 GB（推荐 16 GB），磁盘建议 100 GB 以上。标准 runner 的可用磁盘可能不够，首次实际构建需验证，不能声称满足全部推荐条件。
 
-可移植协议测试与 ArkTS/Hypium、HAP 实际编译分别记录；TypeScript 测试通过不等于 ArkTS 编译通过。
+## GitHub Actions
 
-## Linux 云端构建调查
+watch-hap.yml 只在 dev/watch-music 的 watch/ 变更或该分支的手动触发时运行，contents: read，checkout 不保留凭证；只上传无签名 HAP 和 SHA256SUMS，7 天有效。不上传 SDK、缓存、签名材料或日志文件，不创建 Release。公开仓库不接受外部 PR 的带 secret 构建。
 
-华为官方说明 Linux CLI 可构建 HAP（https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ide-command-line-building-app/）。候选 GitHub-hosted ubuntu runner + JDK 21 + 官方 Linux x64 Command Line Tools 26.0.0（内含 HarmonyOS API 26 SDK）。需从官方站点获得合法可用的具体工具包及校验值，确认下载授权、解压路径、SDK/插件版本和构建命令，不能使用未经验证的第三方 SDK 镜像。现已创建独立 watch-protocol.yml，仅用只读权限运行无凭证的 TypeScript 协议测试；该工作流不编译 HAP，也不创建发布。
+仓库所有者从华为下载中心取得 Linux x64 26.0.0.865 的官方有效直链和按官方完整性指引独立核对的 SHA-256。到 Settings > Secrets and variables > Actions > New repository secret 配置 DEVECO_CLI_URL、DEVECO_CLI_SHA256。不要提交链接、密钥或压缩包；临时下载 URL 失效时更新 secret。遵守 SDK 下载和使用条款，不重新分发 SDK。不使用未经核验的镜像。不把 SHA-256 仅从未可信的镜像计算后当官方校验值。
+
+配置后可重新运行已有失败的 HAP workflow；也可在 dev/watch-music 推送 watch/ 改动触发。workflow_dispatch 在默认分支不存在时可能不可用。缺少两项参数时 preflight 明确失败，不执行 ArkTS 编译。
+
+## 本地 Linux
+
+官方工具包解压后设置 DEVECO_CLI_HOME 指向 command-line-tools，JDK 21 的 JAVA_HOME 和 PATH 已配置，在干净 checkout 执行 bash watch/ci/build-hap.sh。此脚本拒绝覆盖本地签名配置，使用 unsigned 模板，运行 ohpm install --all 和 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon，检查 ZIP 结构后输出 watch/build/ci-hap。项目配置及命令仍需通过实际 SDK 验证，不能以脚本存在代替编译。
+
+## 安装
+
+未签名 HAP 不是可直接安装的 WATCH 6 测试包。需要所有者在受信任本地 DevEco Studio 环境用匹配应用包名、设备授权的调试证书和 Profile 签名后，通过 HDC 安装。不要在公开 CI 上传真实设备 Profile、私钥或签名密码。
+
+当前 SDK URL / 校验值尚未取得，不代表已有 HAP；以实际 Actions 日志为准。

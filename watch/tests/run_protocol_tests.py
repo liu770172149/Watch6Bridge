@@ -9,6 +9,7 @@ paths = [
     "MusicSourceProvider.ets",
     "jellyfin/JellyfinStreamProvider.ets",
     "synology/SynologyApiDiscovery.ets",
+    "../common/PlaybackIntent.ets",
 ]
 with tempfile.TemporaryDirectory() as d:
     root = Path(d)

@@ -2,6 +2,8 @@ import { normalizeServer } from './sources/MusicSourceProvider';
 import { JellyfinStreamProvider } from './sources/jellyfin/JellyfinStreamProvider';
 import { apiUrl, discoveryUrl, readApi, DiscoveredApi } from './sources/synology/SynologyApiDiscovery';
 
+import { PlaybackIntent } from './common/PlaybackIntent';
+
 let passed = 0;
 function equal(actual: unknown, expected: unknown): void {
   if (actual !== expected) throw new Error('Assertion failed');
@@ -38,4 +40,26 @@ rejects(() => apiUrl(base, {...api, path: 'https://elsewhere.example.test/entry.
 rejects(() => apiUrl(base, {...api, path: '../entry.cgi'}, 6));
 rejects(() => apiUrl(base, api, 8));
 rejects(() => readApi({ success: false }, 'SYNO.API.Auth'));
-console.log('Passed ' + passed + ' protocol assertions');
+const intent = new PlaybackIntent();
+const first = intent.begin();
+equal(intent.mayPlay(first), true);
+equal(intent.lost(first), true);
+equal(intent.mayPlay(first), false);
+equal(intent.available(first), true);
+equal(intent.available(first), false);
+intent.pause();
+equal(intent.mayPlay(first), false);
+equal(intent.lost(first), false);
+equal(intent.available(first), false);
+intent.resume();
+equal(intent.mayPlay(first), true);
+const second = intent.begin();
+equal(intent.current(first), false);
+equal(intent.mayPlay(first), false);
+equal(intent.available(first), false);
+equal(intent.mayPlay(second), true);
+intent.stop();
+equal(intent.current(second), false);
+equal(intent.mayPlay(second), false);
+equal(intent.wantsPlayback(), false);
+console.log('Passed ' + passed + ' protocol/lifecycle assertions');

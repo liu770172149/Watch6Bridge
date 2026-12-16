@@ -15,3 +15,7 @@ W1 暂仅接受 HTTPS（有效证书）；凭证仅在内存，重启需重新�
     python3 watch/tests/run_protocol_tests.py
 
 测试直接复制纯协议 .ets 文件至临时目录，按 TypeScript 语法运行；不等价于 ArkTS 编译或真机测试。详见 ../doc/WATCH_MUSIC_PLAN.md 与 ../doc/WATCH_HAP_BUILD.md。
+
+## Linux unsigned HAP CI
+
+按 ../doc/WATCH_HAP_BUILD.md 配置官方 CLI 26.0.0.865、JDK 21，执行 bash watch/ci/build-hap.sh。公开 Actions 仅上传 unsigned HAP 和摘要；安装需要设备授权签名。PlaybackIntent 回归测试仍是可移植测试，不代表 ArkTS 编译。

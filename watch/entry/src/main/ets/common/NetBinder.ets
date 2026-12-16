@@ -35,16 +35,18 @@ export class NetBinder {
     try {
       const conn: connection.NetConnection = connection.createNetConnection();
       conn.on('netAvailable', (): void => {
-        NetBinder.bindBest();
-        NetBinder.onAvailable();
+        NetBinder.bindBest().then((): void => {
+          if (NetBinder.watcher === conn) { NetBinder.onAvailable(); }
+        });
       });
       conn.on('netLost', (): void => {
+        if (NetBinder.watcher !== conn) { return; }
         NetBinder.onLost();
         NetBinder.bindBest();
       });
       NetBinder.watcher = conn;
       conn.register((error: BusinessError): void => {
-        if (error) {
+        if (error && NetBinder.watcher === conn) {
           NetBinder.watching = false;
           NetBinder.watcher = null;
           hilog.warn(0x0001, TAG, 'network registration failed');

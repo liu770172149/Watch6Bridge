@@ -17,6 +17,8 @@ export class SessionService {
   private static session: avSession.AVSession | null = null;
   private static bgStarted: boolean = false;
   private static ready: boolean = false;
+  private static chain: Promise<void> = Promise.resolve();
+  private static ctx: common.UIAbilityContext | null = null;
 
 /** 初始化（幂等，失败自动重置 ready 以便下次重试）：
    * 1) 创建 audio 类型 AVSession 并激活，注册 play/pause/playNext/playPrevious 指令回调
@@ -25,9 +27,18 @@ export class SessionService {
    *    ohos.permission.KEEP_BACKGROUND_RUNNING，否则报 201 Permission denied（后台被杀的根因） */
   static async init(ctx: common.UIAbilityContext, onPlay: () => void, onPause: () => void, onPlayNext: () => void,
     onPlayPrev: () => void): Promise<void> {
+    SessionService.chain = SessionService.chain.then((): Promise<void> =>
+      SessionService.start(ctx, onPlay, onPause, onPlayNext, onPlayPrev));
+    return SessionService.chain;
+  }
+
+  private static async start(ctx: common.UIAbilityContext, onPlay: () => void, onPause: () => void,
+    onPlayNext: () => void, onPlayPrev: () => void): Promise<void> {
     if (SessionService.ready) {
       return;
     }
+    await SessionService.cleanup();
+    SessionService.ctx = ctx;
     SessionService.ready = true;
     try {
       const s: avSession.AVSession = await avSession.createAVSession(ctx, 'Watch6Bridge', 'audio');
@@ -47,7 +58,9 @@ export class SessionService {
       await s.activate();
     } catch (error) {
       SessionService.ready = false;
-      hilog.warn(0x0001, TAG, 'create AVSession failed %{public}s', 'redacted');
+      hilog.warn(0x0001, TAG, 'create AVSession failed');
+      await SessionService.cleanup();
+      return;
     }
     try {
       const agent: WantAgent = await wantAgent.getWantAgent({
@@ -67,8 +80,28 @@ export class SessionService {
       SessionService.bgStarted = true;
     } catch (error) {
       SessionService.ready = false;
-      hilog.warn(0x0001, TAG, 'start background running failed %{public}s', 'redacted');
+      hilog.warn(0x0001, TAG, 'start background running failed');
+      await SessionService.cleanup();
     }
+  }
+
+  static stop(): void {
+    SessionService.chain = SessionService.chain.then((): Promise<void> => SessionService.cleanup());
+  }
+
+  private static async cleanup(): Promise<void> {
+    const ctx = SessionService.ctx;
+    const s = SessionService.session;
+    SessionService.ready = false;
+    SessionService.session = null;
+    if (SessionService.bgStarted && ctx !== null) {
+      try { await backgroundTaskManager.stopBackgroundRunning(ctx); SessionService.bgStarted = false; }
+      catch (error) { hilog.warn(0x0001, TAG, 'stop background running failed'); }
+    }
+    if (s !== null) {
+      try { await s.destroy(); } catch (error) { hilog.warn(0x0001, TAG, 'destroy session failed'); }
+    }
+    if (!SessionService.bgStarted) { SessionService.ctx = null; }
   }
 
 /** 同步曲目元数据到播控中心（标题/歌手/时长） */
