@@ -136,3 +136,12 @@
 | 90 | `entry/src/main/ets/pages/Index.ets:31:19` | 'getContext' has been deprecated. |
 | 91 | `entry/src/main/ets/pages/Index.ets:59:26` | 'getContext' has been deprecated. |
 | 92 | `entry/src/main/ets/pages/Index.ets:86:33` | 'getContext' has been deprecated. |
+
+
+## 最终复查验证（2026-12-16）
+
+- 构建源码：`02226300a80784ae3a8b81a4082fc29f01438b4a`；协议测试 run [49775781716](https://github.com/liu770172149/Watch6Bridge/actions/runs/49775781716)：117/117 断言通过；HAP run [49775781665](https://github.com/liu770172149/Watch6Bridge/actions/runs/49775781665)：官方 SDK SHA-256 校验、ArkTS 编译、unsigned HAP 上传通过，BUILD SUCCESSFUL in 10 s 827 ms。
+- 警告 92 → 86 → 75，最终为异常 53、弃用 11、设备能力 9、权限 2。未屏蔽警告、未放宽证书验证、未新增权限。剩余警告保留为待实机核查项，不等价于 75 个已确认缺陷。
+- [HAP Artifact 16987897508](https://github.com/liu770172149/Watch6Bridge/actions/runs/49775781665/artifacts/16987897508)：已下载并校验 ZIP SHA-256 与 Actions digest 一致，HAP CRC 校验通过，内含 ets/modules.abc、版本 0.3.1-dev / versionCode 4、bundle io.github.liu770172149.watch6bridge；HAP 633223 字节，SHA-256 `fc58668a0f6715ed97100f345949088ad8fe517a29d229683780812ff3bac202`，与包内清单一致。未签名、未安装真机。
+- 构建依赖 pnpm@10.28.2 处于 [CVE-2026-55698](https://github.com/advisories/GHSA-w466-c33r-3gjp) 公告受影响范围；该公告修复版本为 10.34.2/11.5.3。CI audit 只报告 1 high，未给具体公告 ID，不断言是此 CVE；保留构建供应链风险，优先在隔离环境验证官方兼容更新，不运行不可信仓库/锁文件，不强制 audit fix。
+- 仍待 DSM 7.1.1-42962 / Audio Station 7.0.3 和 WATCH 6 真机验收，包括 OTP、封面/歌词、流、重定向与 SID 日志、耳机播控、网络切换、系统权限、长时间内存/功耗。未开发 Navidrome。
