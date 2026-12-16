@@ -84,7 +84,7 @@ export class NetBinder {
       });
     } catch (error) {
       NetBinder.watchers = NetBinder.watchers.filter((watcher: connection.NetConnection): boolean => watcher !== conn);
-      throw error;
+      hilog.warn(0x0001, TAG, 'network registration threw code=%{public}d', (error as BusinessError).code ?? 0);
     }
   }
 
