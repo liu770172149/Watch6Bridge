@@ -14,6 +14,8 @@ import { SessionService } from './SessionService';
 import { PlaybackIntent } from './PlaybackIntent';
 import { mediaSeekPosition, preferredDuration, RetryBudget } from './PlaybackTimeline';
 import { NetBinder } from './NetBinder';
+import { isNextQueuePage, QueuePageCursor } from './QueuePage';
+import { boundedPosition } from './QueueState';
 import { AppConfig } from './AppConfig';
 import { MusicClient, activeSource } from './MusicClient';
 import { StreamRequest } from '../sources/MusicSourceProvider';
@@ -47,8 +49,13 @@ export class PlayerModel {
   mode: string = 'sequence';
   queue: TrackInfo[] = [];
   index: number = -1;
+  private nextPage: QueuePageCursor | null = null;
+  private pageGeneration: number = 0;
+  private fetchingNext: boolean = false;
   private loader: AudioRangeLoader | null = null;
   private avPlayer: media.AVPlayer | null = null;
+  private resumeQueued: boolean = false;
+  private lastCheckpointAt: number = 0;
   private pausingPlayer: media.AVPlayer | null = null;
   private ticker: number = -1;
   private chain: Promise<void> = Promise.resolve();
@@ -70,6 +77,11 @@ export class PlayerModel {
   private seekTarget: number = -1;
   private timeOffset: number = 0;
 
+  playCatalog(tracks: TrackInfo[], index: number, page: QueuePageCursor | null): void {
+    this.requestPlay(tracks, index);
+    if (tracks === this.queue && index === this.index) { this.nextPage = page; }
+  }
+
 /** 播放入口：把切歌请求串进 Promise 链，保证快速连点时旧播放器一定先释放，不会多首同时播 */
   /**
    * 播放入口：把切歌请求串进 Promise 链，保证快速连点时旧播放器一定先释放，不会多首同时播。
@@ -84,6 +96,9 @@ export class PlayerModel {
     const server: string = AppStorage.get<string>('serverUrl') ?? '';
     const source: string = activeSource();
     if (token.length === 0) { return; }
+    if (tracks !== this.queue) { this.nextPage = null; }
+    this.invalidatePageFetch();
+    this.resumeQueued = false;
     const epoch: number = this.intent.begin();
     this.cancelRetry();
     this.retryBudget.begin(automatic);
@@ -165,6 +180,11 @@ export class PlayerModel {
       hilog.error(0x0001, TAG, 'AVPlayer error code=%{public}d', error.code);
       // 状态操作类错误（如起流窗口内 seek）：非播放故障，忽略以免误触发重试中断播放
       if (error.code === 5400102 && this.playerState === 'playing') { return; }
+      if (this.playAfterSeekDone && this.intent.mayPlay(epoch) &&
+        (error.code === 5400102 || error.code === 5410002)) {
+        this.finishResumeWithoutSeek(p, epoch);
+        return;
+      }
       this.isPlaying = false;
       this.errored = true;
       SessionService.updateState(false);
@@ -257,8 +277,12 @@ export class PlayerModel {
           const resumeStart: number = Date.now();
           this.resumeDeadline = resumeStart + 45000;
           this.seekTarget = target;
-          p.seek(target);
-          this.positionMs = target;
+          try {
+            p.seek(target);
+            this.positionMs = target;
+          } catch (error) {
+            this.finishResumeWithoutSeek(p, epoch);
+          }
         } else {
           p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.errorMsg = '播放失败'; this.intent.pause(); this.errored = true; this.releasePlayer(); SessionService.stop(); } });
         }
@@ -275,11 +299,12 @@ export class PlayerModel {
           this.errorMsg = '';
         }
       } else if (state === 'paused') {
-        this.isPlaying = false;
-        SessionService.updateState(false);
-        SessionService.stop();
+        this.recordPause(p);
       } else if (state === 'completed') {
         this.isPlaying = false;
+        this.positionMs = 0;
+        this.lastGoodPos = 0;
+        this.persistNow();
         SessionService.stop();
         if (this.intent.mayPlay(epoch)) { this.advance(true); }
         if (!this.intent.wantsPlayback()) { this.lastGoodPos = 0; this.releasePlayer(); }
@@ -341,13 +366,18 @@ export class PlayerModel {
       // currentTime 在卡顿/缓冲瞬间可能返回 -1，不能用作断点；记录已知的最大有效进度
       if (!this.resuming && this.positionMs >= 0) {
         this.lastGoodPos = this.positionMs;
+        if (this.isPlaying && Date.now() - this.lastCheckpointAt >= 15000) { this.persistNow(); }
       }
       // 卡顿看门狗：处于播放状态且进度有效、连续 4 秒没前进（约 2 次轮询），
       // 说明流已停滞但错误事件还没上来——主动从最后有效位置断点重连，比干等 error 恢复快。
       // 注意：positionMs 为 -1（无效）时不计为卡顿，避免误重连
-      if (this.intent.mayPlay(epoch) && ((this.resuming && Date.now() > this.resumeDeadline) ||
-        (!this.isPlaying && !this.errored && !this.resuming && Date.now() - this.playAttemptAt > 45000 &&
-        this.playerState !== 'paused'))) {
+      if (this.intent.mayPlay(epoch) && this.resuming && Date.now() > this.resumeDeadline) {
+        this.playAttemptAt = Date.now();
+        this.finishResumeWithoutSeek(p, epoch);
+        return;
+      }
+      if (this.intent.mayPlay(epoch) && !this.isPlaying && !this.errored && !this.resuming &&
+        Date.now() - this.playAttemptAt > 45000 && this.playerState !== 'paused') {
         this.resuming = false;
         this.playAfterSeekDone = false;
         this.errorMsg = '准备或断点恢复超时，请重试';
@@ -428,6 +458,26 @@ export class PlayerModel {
     };
   }
 
+  private finishResumeWithoutSeek(p: media.AVPlayer, epoch: number): void {
+    if (this.avPlayer !== p || !this.intent.mayPlay(epoch)) { return; }
+    this.playAfterSeekDone = false;
+    this.resuming = false;
+    this.seekTarget = -1;
+    const actual: number = p.currentTime;
+    this.positionMs = actual >= 0 ? actual + this.timeOffset : 0;
+    this.lastGoodPos = this.positionMs;
+    this.errorMsg = '此音频流不支持断点跳转，将从实际位置播放';
+    p.play().catch((): void => {
+      if (this.avPlayer === p && this.intent.current(epoch)) {
+        this.errorMsg = '播放失败';
+        this.intent.pause();
+        this.errored = true;
+        this.releasePlayer();
+        SessionService.stop();
+      }
+    });
+  }
+
   private cancelRetry(): void {
     if (this.retryTimer >= 0) { clearTimeout(this.retryTimer); this.retryTimer = -1; }
   }
@@ -447,7 +497,10 @@ export class PlayerModel {
 
 /** 立即持久化当前队列与下标：切歌/自动连播/弱网重连时都会走到，保证播放中退出应用也不丢状态。
    * path（浏览路径）保留已持久化的值，由浏览页负责维护。 */
+  checkpoint(): void { this.persistNow(); }
+
   private persistNow(): void {
+    this.lastCheckpointAt = Date.now();
     const ctx = CtxHolder.ctx;
     if (ctx === null || this.queue.length === 0 || this.index < 0) {
       return;
@@ -456,6 +509,8 @@ export class PlayerModel {
     const token: string = AppStorage.get<string>('accessToken') ?? '';
     const queue: TrackInfo[] = this.queue;
     const index: number = this.index;
+    const page: QueuePageCursor | null = this.nextPage;
+    const positionMs: number = this.resuming ? this.lastGoodPos : this.positionMs;
     AppConfig.loadPlayState(ctx).then((raw: string): void => {
       if (source !== activeSource() || token !== AppStorage.get<string>('accessToken') || token.length === 0 ||
         queue !== this.queue || index !== this.index) { return; }
@@ -468,7 +523,7 @@ export class PlayerModel {
           path = [];
         }
       }
-      const st: string = JSON.stringify({ path: path, queue: queue, index: index });
+      const st: string = JSON.stringify({ path: path, queue: queue, index: index, positionMs: positionMs, nextPage: page });
       AppConfig.savePlayState(ctx, st).catch((): void => {});
     }).catch((): void => {});
   }
@@ -497,6 +552,8 @@ export class PlayerModel {
     const last: number = this.queue.length - 1;
     if (this.index < last) {
       this.requestPlay(this.queue, this.index + 1);
+    } else if (this.nextPage !== null && activeSource() === 'audio_station') {
+      this.advancePage();
     } else if (!auto) {
       this.requestPlay(this.queue, 0);
     } else { this.intent.pause(); SessionService.stop(); }
@@ -522,8 +579,72 @@ export class PlayerModel {
     }
     if (this.index < this.queue.length - 1) {
       this.requestPlay(this.queue, this.index + 1);
+    } else if (this.nextPage !== null && activeSource() === 'audio_station') {
+      this.advancePage();
     } else {
       this.requestPlay(this.queue, 0);
+    }
+  }
+
+  private invalidatePageFetch(): void {
+    this.pageGeneration += 1;
+    this.fetchingNext = false;
+  }
+
+  private samePageRequest(generation: number, token: string, server: string): boolean {
+    return generation === this.pageGeneration && activeSource() === 'audio_station' &&
+      token === AppStorage.get<string>('accessToken') && server === AppStorage.get<string>('serverUrl');
+  }
+
+  private async advancePage(): Promise<void> {
+    const start: QueuePageCursor | null = this.nextPage;
+    const token: string = AppStorage.get<string>('accessToken') ?? '';
+    const server: string = AppStorage.get<string>('serverUrl') ?? '';
+    if (this.fetchingNext || start === null || token.length === 0 || server.length === 0) { return; }
+    const generation: number = ++this.pageGeneration;
+    this.fetchingNext = true;
+    try {
+      const client = new MusicClient(server, 'audio_station');
+      client.setToken(token);
+      let id: string = start.id;
+      const seen: Set<string> = new Set<string>();
+      for (const t of this.queue) { seen.add(t.id); }
+      // Lazy-load only at the queue boundary; cap empty/folder-only scans per invocation.
+      for (let attempt: number = 0; attempt < 4 && id.length > 0; attempt++) {
+        const rows = await client.getItems('', id, start.sortKey, start.ascending);
+        if (!this.samePageRequest(generation, token, server)) { return; }
+        const tracks: TrackInfo[] = [];
+        let marker: string = '';
+        for (const row of rows) {
+          if (row.type === 'Audio' && !seen.has(row.id)) {
+            seen.add(row.id);
+            tracks.push({ id: row.id, name: row.name, artist: row.artistNames, url: '',
+              durationMs: Math.round(row.runTimeTicks / 10000) });
+          } else if (row.type !== 'Audio' && isNextQueuePage(id, row.id)) {
+            marker = row.id;
+          }
+        }
+        if (tracks.length > 0) {
+          const cursor: QueuePageCursor | null = marker.length > 0 ?
+            { id: marker, sortKey: start.sortKey, ascending: start.ascending } : null;
+          // Keep one preceding track so Previous still works across the boundary.
+          const prior: TrackInfo = this.queue[this.index];
+          tracks.unshift(prior);
+          this.playCatalog(tracks, 1, cursor);
+          return;
+        }
+        id = marker;
+        this.nextPage = id.length > 0 ? { id: id, sortKey: start.sortKey, ascending: start.ascending } : null;
+      }
+      if (!this.isPlaying) { this.intent.pause(); SessionService.suspend(); }
+      if (this.nextPage !== null) { this.errorMsg = '下一页暂无歌曲，可再点下一首'; }
+    } catch (error) {
+      if (this.samePageRequest(generation, token, server)) {
+        if (!this.isPlaying) { this.intent.pause(); }
+        this.errorMsg = '下一页加载失败，可点下一首重试';
+      }
+    } finally {
+      if (generation === this.pageGeneration) { this.fetchingNext = false; }
     }
   }
 
@@ -572,6 +693,7 @@ export class PlayerModel {
 
 /** 循环切换播放模式：顺序 -> 单曲循环 -> 随机 */
   cycleMode(): void {
+    this.invalidatePageFetch();
     const i: number = PLAY_MODES.indexOf(this.mode);
     this.mode = PLAY_MODES[(i + 1) % PLAY_MODES.length];
   }
@@ -583,25 +705,28 @@ export class PlayerModel {
   }
 
 /** 冷启动恢复：不回放，仅恢复队列/下标/当前曲目信息，让播放条与列表标记回到上次状态；点播放时由 resume() 发起真正播放 */
-  restore(queue: TrackInfo[], index: number): void {
+  restore(queue: TrackInfo[], index: number, positionMs: number = 0, page: QueuePageCursor | null = null): void {
     if (queue.length === 0 || index < 0 || index >= queue.length) {
       return;
     }
     if (this.queue.length > 0 || this.intent.wantsPlayback()) { return; }
     this.queue = queue;
     this.index = index;
+    this.nextPage = page;
     const t: TrackInfo = queue[index];
     this.trackName = t.name;
     this.artistName = t.artist;
     this.currentId = t.id;
     this.durationMs = t.durationMs;
+    this.positionMs = boundedPosition(positionMs, t.durationMs);
+    this.lastGoodPos = this.positionMs;
   }
 
 /** 继续播放：播放器实例不在（被杀或冷启动恢复态）时，用已持久化的队列重新起播 */
   resume(): void {
     if (this.queue.length === 0 || this.index < 0) { return; }
     const p: media.AVPlayer | null = this.avPlayer;
-    if (p !== null && this.pausingPlayer === p) { return; }
+    if (p !== null && this.pausingPlayer === p) { this.resumeQueued = true; return; }
     this.intent.resume();
     this.netLostFlag = false;
     if (p === null || !this.intent.current(this.playerEpoch) || this.errored || this.playerState === 'completed') {
@@ -622,7 +747,9 @@ export class PlayerModel {
 
 /** 仅暂停（系统播控/断网时调用），同步播控中心状态 */
   pauseOnly(): void {
+    this.invalidatePageFetch();
     const p: media.AVPlayer | null = this.avPlayer;
+    this.resumeQueued = false;
     if (p !== null && this.pausingPlayer === p) { return; }
     this.intent.pause();
     this.netLostFlag = false;
@@ -639,32 +766,44 @@ export class PlayerModel {
       this.releasePlayer();
     }
     this.isPlaying = false;
-    SessionService.updateState(false);
-    SessionService.stop();
+    this.persistNow();
+    SessionService.suspend();
+  }
+
+  private recordPause(p: media.AVPlayer): void {
+    this.isPlaying = false;
+    const raw: number = p.currentTime;
+    if (raw >= 0 && !this.resuming) {
+      this.positionMs = raw + this.timeOffset;
+      this.lastGoodPos = this.positionMs;
+    }
+    this.persistNow();
+    SessionService.suspend();
   }
 
   private async pauseActivePlayer(p: media.AVPlayer, epoch: number): Promise<void> {
     try {
       await p.pause();
       if (this.avPlayer === p && this.intent.current(epoch)) {
-        // 若 paused 事件已先到，它已同步界面和播控，不重复停止。
         if (this.playerState === 'playing') {
           this.playerState = 'paused';
-          this.isPlaying = false;
-          SessionService.updateState(false);
-          SessionService.stop();
+          this.recordPause(p);
         }
         if (this.errorMsg === '暂停失败，请重试') { this.errorMsg = ''; }
       }
     } catch (error) {
       if (this.avPlayer === p && this.intent.current(epoch) && this.playerState === 'playing' && !this.errored) {
-        // 暂停失败时保留实际播放状态和系统播控，允许用户重试。
         this.intent.resume();
         this.isPlaying = true;
         this.errorMsg = '暂停失败，请重试';
       }
     } finally {
-      if (this.pausingPlayer === p) { this.pausingPlayer = null; }
+      if (this.pausingPlayer === p) {
+        this.pausingPlayer = null;
+        const resume: boolean = this.resumeQueued;
+        this.resumeQueued = false;
+        if (resume && this.avPlayer === p && this.intent.current(epoch)) { this.resume(); }
+      }
     }
   }
 
@@ -679,6 +818,9 @@ export class PlayerModel {
 
 /** 停止并清空整个播放状态（队列、进度、曲目信息） */
   async stop(): Promise<void> {
+    this.invalidatePageFetch();
+    this.nextPage = null;
+    this.resumeQueued = false;
     this.intent.stop();
     this.cancelRetry();
     this.netLostFlag = false;

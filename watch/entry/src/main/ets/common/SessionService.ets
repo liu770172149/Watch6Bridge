@@ -37,6 +37,7 @@ export class SessionService {
   private static async start(ctx: common.UIAbilityContext, onPlay: () => void, onPause: () => void,
     onPlayNext: () => void, onPlayPrev: () => void): Promise<void> {
     if (SessionService.ready) {
+      await SessionService.startBackground(ctx);
       return;
     }
     await SessionService.cleanup();
@@ -64,6 +65,11 @@ export class SessionService {
       await SessionService.cleanup();
       return;
     }
+    await SessionService.startBackground(ctx);
+  }
+
+  private static async startBackground(ctx: common.UIAbilityContext): Promise<void> {
+    if (SessionService.bgStarted) { return; }
     try {
       const agent: WantAgent = await wantAgent.getWantAgent({
         wants: [
@@ -81,9 +87,7 @@ export class SessionService {
         ctx, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK, agent);
       SessionService.bgStarted = true;
     } catch (error) {
-      SessionService.ready = false;
       hilog.warn(0x0001, TAG, 'start background running failed');
-      await SessionService.cleanup();
     }
   }
 
@@ -92,15 +96,28 @@ export class SessionService {
     SessionService.chain = SessionService.chain.then((): Promise<void> => SessionService.cleanup());
   }
 
+  /** Keep the media controls registered, but do not run an audio task while paused. */
+  static suspend(): void {
+    SessionService.updateState(false);
+    SessionService.chain = SessionService.chain.then(async (): Promise<void> => {
+      SessionService.updateState(false);
+      const ctx = SessionService.ctx;
+      if (ctx !== null) { await SessionService.stopBackground(ctx); }
+    });
+  }
+
+  private static async stopBackground(ctx: common.UIAbilityContext): Promise<void> {
+    if (!SessionService.bgStarted) { return; }
+    try { await backgroundTaskManager.stopBackgroundRunning(ctx); SessionService.bgStarted = false; }
+    catch (error) { hilog.warn(0x0001, TAG, 'stop background running failed'); }
+  }
+
   private static async cleanup(): Promise<void> {
     const ctx = SessionService.ctx;
     const s = SessionService.session;
     SessionService.ready = false;
     SessionService.session = null;
-    if (SessionService.bgStarted && ctx !== null) {
-      try { await backgroundTaskManager.stopBackgroundRunning(ctx); SessionService.bgStarted = false; }
-      catch (error) { hilog.warn(0x0001, TAG, 'stop background running failed'); }
-    }
+    if (ctx !== null) { await SessionService.stopBackground(ctx); }
     if (s !== null) {
       try { await s.destroy(); } catch (error) { hilog.warn(0x0001, TAG, 'destroy session failed'); }
     }

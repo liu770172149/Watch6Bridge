@@ -15,9 +15,11 @@ export struct LoginView {
   @State otp: string = '';
   @State username: string = '';
   @State password: string = '';
+  @State remember: boolean = false;
+  notice: string = '';
   @State loggingIn: boolean = false;
   @State errorMsg: string = '';
-  onDone: (auth: AuthResult) => void = () => {
+  onDone: (auth: AuthResult, remember: boolean) => void = () => {
   };
 
 /** 账密登录：Jellyfin AuthenticateByName 换 access token，成功回调上层保存并进入曲库 */
@@ -36,7 +38,7 @@ export struct LoginView {
       this.otp = '';
       this.loggingIn = false;
       if (!this.visible) { client.setToken(auth.accessToken); await client.logout(); return; }
-      this.onDone(auth);
+      this.onDone(auth, this.remember && this.serverUrl.startsWith('https://'));
     } catch (error) {
       this.password = '';
       this.otp = '';
@@ -83,6 +85,11 @@ export struct LoginView {
         Text(this.errorMsg)
           .fontSize(12)
           .fontColor(Color.Red)
+      }
+      if (this.notice.length > 0) { Text(this.notice).fontSize(11).textAlign(TextAlign.Center) }
+      if (this.serverUrl.startsWith('https://')) {
+        Button(this.remember ? '记住登录：开' : '记住登录：关').fontSize(12).enabled(!this.loggingIn)
+          .onClick(() => { this.remember = !this.remember; })
       }
       Button('登录')
         .onClick(() => {

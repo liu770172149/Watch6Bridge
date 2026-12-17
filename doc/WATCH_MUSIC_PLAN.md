@@ -11,9 +11,9 @@
 | W5 | Navidrome OpenSubsonic 登录、曲库、播放 | 最后实施 |
 | W6 | 三音源切换、稳定性、功耗及发布 | 待验证 |
 
-W1 暂仅 HTTPS；证书验证不可关闭；认证保留内存，重启需登录。后续研究官方安全存储。队列不得保存带认证参数的 URL。保留参考来源，不复制图片截图。网络注册及注销、登录清理、歌词单位已作初步调整；延迟重试、AVSession 长时任务关闭/暂停、封面资源释放、冷启动断点恢复仍需系统性修复。任何真机兼容性结论以实际测试为准。
+W1 暂仅 HTTPS；证书验证不可关闭；HTTPS 支持可选的系统加密会话储存，重启时向服务端验证；不保存密码或 OTP，HTTP 始终仅内存。队列不得保存带认证参数的 URL。保留参考来源，不复制图片截图。网络注册及注销、登录清理、歌词单位已作初步调整；延迟重试、AVSession 长时任务关闭/暂停、封面资源释放、冷启动断点恢复仍需系统性修复。任何真机兼容性结论以实际测试为准。
 
-Audio Station：通过 SYNO.API.Info 获取路径和版本，随后适配 SYNO.API.Auth 登录与 Audio Station Folder/Song/Stream 等接口。仅普通账号，默认 HTTPS，允许用户确认后使用私网 IPv4 HTTP，处理 OTP/会话失效，禁止日志记录 SID。DSM 7.1.1 不提供 AAC 转码；先验证原始流，再验证 MP3。SynologyClient 通过动态发现及表单 POST 实现只读曲库、认证、注销和歌词，流及封面使用会话请求头；首版 OTP 输入支持常规 otp_code，挑战 token / Secure SignIn 尚未实现。分页 100 条，下一页进入新列表，队列仅包含当前页曲目。默认原始流，MP3 需服务端报告能力，不支持指定转码码率。完整套件构建号与接口版本仍需真机 NAS 验证。
+Audio Station：通过 SYNO.API.Info 获取路径和版本，随后适配 SYNO.API.Auth 登录与 Audio Station Folder/Song/Stream 等接口。仅普通账号，默认 HTTPS，允许用户确认后使用私网 IPv4 HTTP，处理 OTP/会话失效，禁止日志记录 SID。DSM 7.1.1 不提供 AAC 转码；先验证原始流，再验证 MP3。SynologyClient 通过动态发现及表单 POST 实现只读曲库、认证、注销和歌词，流及封面使用会话请求头；首版 OTP 输入支持常规 otp_code，挑战 token / Secure SignIn 尚未实现。每页 100 条；浏览可手动翻页，顺序播放到队尾可接到下一页。默认原始流，MP3 需服务端报告能力，不支持指定转码码率。完整套件构建号与接口版本仍需真机 NAS 验证。
 
 DSM 官方 https://kb.synology.com/en-global/DG/DSM_Login_Web_API_Guide/2 。业务 API 需要兼容测试。Navidrome 官方 https://www.navidrome.org/docs/developers/subsonic-api/ ，在前两音源稳定后实现。
 

@@ -1,4 +1,7 @@
 import { AppConfig } from '../common/AppConfig';
+import { SecureLoginStore } from '../common/SecureLoginStore';
+import { SavedLoginData } from '../common/SavedLoginPolicy';
+import { NetBinder } from '../common/NetBinder';
 import { CtxHolder } from '../common/CtxHolder';
 import { AuthResult } from '../common/JellyfinClient';
 import { MusicClient, activeSource } from '../common/MusicClient';
@@ -20,11 +23,13 @@ struct Index {
   @State accessToken: string = '';
   @State userId: string = '';
   @State userName: string = '';
+  @State authNotice: string = '';
 
   private async selectSource(source: string): Promise<void> {
     if (this.stage !== 'source') { return; }
     this.stage = 'loading';
     this.source = source;
+    this.authNotice = '';
     AppStorage.setOrCreate('musicSource', source);
     this.serverUrl = '';
     this.clearCredentials();
@@ -44,33 +49,93 @@ struct Index {
       AppStorage.setOrCreate('maxBitrate', 128000);
     }
     AppStorage.setOrCreate('serverUrl', this.serverUrl);
-    this.stage = this.serverUrl.startsWith('https://') ? 'login' : 'server';
+    if (!this.serverUrl.startsWith('https://')) { this.stage = 'server'; return; }
+    const ctx = CtxHolder.ctx;
+    if (ctx !== null) {
+      try {
+        if (await AppConfig.remembered(ctx)) {
+          const saved = await SecureLoginStore.load(source, this.serverUrl);
+          if (saved !== null) {
+            await NetBinder.bindBest(this.serverUrl);
+            const client = new MusicClient(this.serverUrl, source);
+            if (await client.restoreSession(saved)) {
+              this.enterLibrary({ accessToken: saved.accessToken, userId: saved.userId, userName: saved.userName }, true);
+              return;
+            }
+            this.authNotice = '会话已失效，请重新登录';
+          }
+          await this.forgetSaved();
+        }
+      } catch (error) {
+        // A temporary network / lock / unsupported-kit error must not erase a saved session.
+        this.authNotice = '暂时无法恢复登录，可返回重试或手动登录';
+      }
+    }
+    this.stage = 'login';
   }
 
   private clearCredentials(): void {
     this.accessToken = '';
     this.userId = '';
     this.userName = '';
+    AppStorage.setOrCreate('savedLogin', false);
     AppStorage.setOrCreate('accessToken', '');
     AppStorage.setOrCreate('userId', '');
   }
 
-  private onServerDone(url: string): void {
+  private async onServerDone(url: string): Promise<void> {
     if (this.stage !== 'server') { return; }
+    this.stage = 'loading';
+    if (url !== this.serverUrl) { await this.forgetSaved(); }
     this.serverUrl = url;
     const ctx = CtxHolder.ctx;
-    if (ctx !== null) { AppConfig.saveServer(ctx, url).catch((): void => {}); }
+    if (ctx !== null) { await AppConfig.saveServer(ctx, url).catch((): void => {}); }
     AppStorage.setOrCreate('serverUrl', url);
     this.stage = 'login';
   }
 
-  private onLoginDone(auth: AuthResult): void {
+  private async forgetSaved(): Promise<void> {
+    const ctx = CtxHolder.ctx;
+    if (ctx !== null) {
+      try { await AppConfig.setRemembered(ctx, false); } catch (error) {}
+    }
+    try { await SecureLoginStore.clear(this.source); } catch (error) {}
+  }
+
+  private async onLoginDone(auth: AuthResult, remember: boolean): Promise<void> {
     if (this.stage !== 'login') { return; }
+    this.stage = 'loading';
+    const ctx = CtxHolder.ctx;
+    let saved: boolean = false;
+    await this.forgetSaved();
+    if (remember && ctx !== null && this.serverUrl.startsWith('https://')) {
+      try {
+        const client = new MusicClient(this.serverUrl, this.source);
+        client.setToken(auth.accessToken);
+        const record: SavedLoginData = {
+          source: this.source, server: this.serverUrl, accessToken: auth.accessToken,
+          userId: auth.userId, userName: auth.userName, extra: client.rememberExtra()
+        };
+        await SecureLoginStore.save(record);
+        await AppConfig.setRemembered(ctx, true);
+        saved = true;
+      } catch (error) {
+        await this.forgetSaved();
+      }
+    }
+    this.enterLibrary(auth, saved);
+    if (remember && !saved) {
+      this.getUIContext().getPromptAction().showToast({ message: '本机未能保存会话，本次仍可使用' });
+    }
+  }
+
+  private enterLibrary(auth: AuthResult, saved: boolean): void {
     this.accessToken = auth.accessToken;
     this.userId = auth.userId;
     this.userName = auth.userName;
     AppStorage.setOrCreate('accessToken', auth.accessToken);
     AppStorage.setOrCreate('userId', auth.userId);
+    AppStorage.setOrCreate('savedLogin', saved);
     this.stage = 'library';
   }
 
@@ -89,6 +154,8 @@ struct Index {
       const ctx = CtxHolder.ctx;
       if (ctx !== null) { await AppConfig.clearAuth(ctx); }
     } catch (error) {}
+    await this.forgetSaved();
+    this.authNotice = '';
     if (token.length > 0 && server.length > 0) {
       try {
         const client = new MusicClient(server, source);
@@ -154,7 +221,8 @@ struct Index {
           LoginView({
             source: this.source,
             serverUrl: this.serverUrl,
-            onDone: (auth: AuthResult): void => { this.onLoginDone(auth); },
+            notice: this.authNotice,
+            onDone: (auth: AuthResult, remember: boolean): void => { this.onLoginDone(auth, remember); },
             onBack: (): void => { this.chooseAgain(); },
             onEdit: (): void => { this.stage = 'server'; }
           })

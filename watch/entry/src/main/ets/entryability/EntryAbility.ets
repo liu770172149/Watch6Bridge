@@ -25,9 +25,10 @@ export default class EntryAbility extends UIAbility {
     playerModel.stop().catch((): void => {});
     const server: string = AppStorage.get<string>('serverUrl') ?? '';
     const token: string = AppStorage.get<string>('accessToken') ?? '';
-    if (server.length > 0 && token.length > 0) {
+    if (AppStorage.get<boolean>('savedLogin') !== true && server.length > 0 && token.length > 0) {
       try { const client = new MusicClient(server); client.setToken(token); client.logout().catch((): void => {}); } catch (error) {}
     }
+    AppStorage.setOrCreate('savedLogin', false);
     AppStorage.setOrCreate('accessToken', '');
     AppStorage.setOrCreate('userId', '');
     CtxHolder.ctx = null;
@@ -59,6 +60,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    playerModel.checkpoint();
     // Ability has back to background
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
   }

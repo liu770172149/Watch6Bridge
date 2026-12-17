@@ -7,6 +7,7 @@ import { MediaItem } from '../common/JellyfinClient';
 import { MusicClient, activeSource } from '../common/MusicClient';
 import { playerModel, PlayerModel, TrackInfo } from '../common/PlayerModel';
 import { NetBinder } from '../common/NetBinder';
+import { QueuePageCursor } from '../common/QueuePage';
 import { AppConfig } from '../common/AppConfig';
 import { CtxHolder } from '../common/CtxHolder';
 import { BrowseParam } from '../pages/BrowsePage';
@@ -24,6 +25,8 @@ interface RawPlayState {
   path?: string[];
   queue?: RawTrackState[];
   index?: number;
+  positionMs?: number;
+  nextPage?: QueuePageCursor;
 }
 
 @Component
@@ -56,7 +59,7 @@ export struct LibraryBrowserView {
     this.rebindNet();
     NetBinder.watch();
     this.restoreSort();
-    if (activeSource() === 'jellyfin') { this.restorePlayState(); }
+    this.restorePlayState();
     const t: number = setTimeout(() => {
       clearTimeout(t);
       this.reqFocus('mainList');
@@ -159,10 +162,11 @@ export struct LibraryBrowserView {
   private async restorePlayState(): Promise<void> {
     try {
       const token: string = this.accessToken;
+      const source: string = activeSource();
       const ctx = CtxHolder.ctx;
       if (ctx === null) { return; }
       const raw: string = await AppConfig.loadPlayState(ctx);
-      if (token !== AppStorage.get<string>('accessToken') || activeSource() !== 'jellyfin') { return; }
+      if (!this.visible || token !== AppStorage.get<string>('accessToken') || activeSource() !== source) { return; }
       if (raw.length === 0) {
         return;
       }
@@ -178,7 +182,7 @@ export struct LibraryBrowserView {
           durationMs: q.durationMs ?? 0
         });
       }
-      playerModel.restore(tracks, st.index ?? 0);
+      playerModel.restore(tracks, st.index ?? 0, st.positionMs ?? 0, st.nextPage ?? null);
     } catch (error) {
       hilog.warn(0x0001, 'FinTune', 'restore play state failed');
     }

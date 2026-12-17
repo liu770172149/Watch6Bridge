@@ -1,3 +1,4 @@
+import { SavedLoginData } from './SavedLoginPolicy';
 import { JellyfinClient, AuthResult, SystemInfo, LibraryView, MediaItem, buildAuthHeader } from './JellyfinClient';
 import { SynologyClient } from '../sources/synology/SynologyClient';
 import { StreamRequest, StreamOptions } from '../sources/MusicSourceProvider';
@@ -38,6 +39,15 @@ export class MusicClient {
   async authenticateByName(username: string, password: string, otp: string = ''): Promise<AuthResult> {
     if (this.source === 'audio_station') { return this.synology.authenticateByName(username, password, otp); }
     return this.jellyfin.authenticateByName(username, password);
+  }
+  rememberExtra(): string {
+    return this.source === 'audio_station' ? this.synology.rememberExtra() : '';
+  }
+  async restoreSession(saved: SavedLoginData): Promise<boolean> {
+    if (saved.source !== this.source || saved.server !== this.getServerUrl()) { return false; }
+    this.setToken(saved.accessToken);
+    return this.source === 'audio_station' ?
+      this.synology.restoreSecureSession(saved.accessToken, saved.extra) : this.jellyfin.verifyToken(saved.userId);
   }
   async logout(): Promise<void> {
     if (this.source === 'audio_station') { await this.synology.logout(); }

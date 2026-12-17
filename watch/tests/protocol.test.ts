@@ -1,3 +1,5 @@
+import { decodeSavedLogin } from './common/SavedLoginPolicy';
+import { isNextQueuePage } from './common/QueuePage';
 import { normalizeServer } from './sources/MusicSourceProvider';
 import { JellyfinStreamProvider } from './sources/jellyfin/JellyfinStreamProvider';
 import { normalizeSynologyServer, apiUrl, discoveryUrl, readApi, DiscoveredApi } from './sources/synology/SynologyApiDiscovery';
@@ -191,4 +193,21 @@ budget.begin(false);
 equal(budget.used(),0);
 equal(budget.consume(1),true);
 equal(budget.consume(1),false);
+const savedFixture = {source:'audio_station',server:base,accessToken:'synthetic-sid',userId:'fixture',
+  userName:'Fixture',extra:'synthetic-token'};
+const savedRaw = JSON.stringify(savedFixture);
+equal(decodeSavedLogin(savedRaw, 'audio_station', base)?.userId, 'fixture');
+equal(decodeSavedLogin(savedRaw, 'jellyfin', base), null);
+equal(decodeSavedLogin(savedRaw, 'audio_station', base + '/other'), null);
+equal(decodeSavedLogin(savedRaw, 'audio_station', 'http://192.168.1.24'), null);
+equal(decodeSavedLogin(JSON.stringify({...savedFixture, accessToken: 'invalid;cookie'}), 'audio_station', base), null);
+equal(isNextQueuePage('as:songs', nextPageId('as:songs',100)), true);
+equal(isNextQueuePage(nextPageId('as:songs',100), nextPageId('as:songs',100)), false);
+equal(isNextQueuePage('as:songs', nextPageId('other',100)), false);
+equal(isNextQueuePage('as:songs', 'as:page:100:%invalid'), false);
+const checkpoint = JSON.stringify({path:[], queue:[{id:'x',name:'n',artist:'a',durationMs:4000}],
+  index:0,positionMs:1234,nextPage:{id:nextPageId('as:songs',100),sortKey:'SortName',ascending:true}});
+equal(JSON.parse(unwrapQueue(base,'owner',wrapQueue(base,'owner',checkpoint))).positionMs,1234);
+equal(JSON.parse(sanitizeQueue(checkpoint)).nextPage.id,nextPageId('as:songs',100));
+equal(unwrapQueue(base,'other',wrapQueue(base,'owner',checkpoint)),'');
 console.log('Passed ' + passed + ' protocol/lifecycle assertions');

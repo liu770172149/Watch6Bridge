@@ -131,17 +131,36 @@ export class SynologyClient {
     SynologyClient.session = session;
     this.token = sid;
     try {
-      const info = await this.authed(INFO, 6, 'getinfo', {});
-      session.mp3 = Array.isArray(info.transcode_capability) && info.transcode_capability.indexOf('mp3') >= 0;
-      AppStorage.setOrCreate('synologyMp3', session.mp3);
-      if (!session.mp3 && AppStorage.get<string>('audioCodec') === 'mp3') { AppStorage.setOrCreate('audioCodec', 'raw'); }
+      this.setCapabilities(session, await this.authed(INFO, 6, 'getinfo', {}));
     } catch (error) {
       await this.logout();
       if (error instanceof Error && error.message === '已登录，Audio Station 拒绝访问（105）') { throw error; }
       throw new Error('已登录，读取 Audio Station 信息失败');
     }
-    return { accessToken: sid, userId: '', userName: username };
+    return { accessToken: sid, userId: username, userName: username };
   }
+  private setCapabilities(session: SynologySession, info: SynoData): void {
+    session.mp3 = Array.isArray(info.transcode_capability) && info.transcode_capability.indexOf('mp3') >= 0;
+    AppStorage.setOrCreate('synologyMp3', session.mp3);
+    if (!session.mp3 && AppStorage.get<string>('audioCodec') === 'mp3') { AppStorage.setOrCreate('audioCodec', 'raw'); }
+  }
+
+  rememberExtra(): string { return this.requireSession().synoToken; }
+
+  async restoreSecureSession(sid: string, synoToken: string): Promise<boolean> {
+    const candidate = new SynologySession(this.serverUrl, sid, synoToken, await this.discover());
+    const result = await this.call(candidate.discovery, INFO, 6, 'getinfo', {}, candidate);
+    if (result.success !== true) {
+      const code: number = result.error?.code ?? 0;
+      if (expiredCode(code) || code === 105) { return false; }
+      throw new Error('DSM session check failed');
+    }
+    this.setCapabilities(candidate, result.data ?? {});
+    SynologyClient.session = candidate;
+    this.token = sid;
+    return true;
+  }
+
   async logout(): Promise<void> {
     const session = SynologyClient.session;
     if (session === null || session.server !== this.serverUrl || session.sid !== this.token) { return; }

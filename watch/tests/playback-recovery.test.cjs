@@ -14,17 +14,18 @@ const { PlaybackIntent } = load('PlaybackIntent', 'PlaybackIntent');
 const timeline = load('PlaybackTimeline', 'RetryBudget, mediaSeekPosition, preferredDuration');
 const hilog = { warn() {}, info() {}, error() {} };
 const drain = () => new Promise(resolve => setImmediate(resolve));
-function setup() {
+function setup(opts = {}) {
   const calls = [], timeouts = [], players = [];
   const AppStorage = { get: key => ({
-    accessToken: 'fixture', serverUrl: 'https://music.example.test', audioCodec: 'mp3'
+    accessToken: opts.token ?? 'fixture', serverUrl: 'https://music.example.test', audioCodec: 'mp3'
   })[key] };
   const { PlayerModel } = load('PlayerModel', 'PlayerModel', {
-    PlaybackIntent, ...timeline, hilog, AppStorage, CtxHolder: { ctx: null },
-    SessionService: { updateState: state => calls.push(['state', state]), stop: () => calls.push(['stop']) },
+    PlaybackIntent, ...timeline, boundedPosition: (v, d) => Math.min(v, d),
+    isNextQueuePage: (from, to) => Number(to.split(':')[2]) > Number(from.split(':')[2]), hilog, AppStorage, CtxHolder: { ctx: null },
+    SessionService: { updateState: state => calls.push(['state', state]), stop: () => calls.push(['stop']), suspend: () => calls.push(['suspend']) },
     NetBinder: { bindBest: async url => calls.push(['best', url]), bindFallback: async url => calls.push(['fallback', url]) },
-    MusicClient: class { setToken() {} stream() { return { url: 'https://music.example.test/fixture', headers: {}, offsetMs: 0 }; } },
-    activeSource: () => 'jellyfin',
+    MusicClient: class { setToken() {} getItems(...args) { return opts.getItems(...args); } stream() { return { url: 'https://music.example.test/fixture', headers: {}, offsetMs: 0 }; } },
+    activeSource: () => opts.source ?? 'jellyfin',
     setTimeout: cb => { timeouts.push(cb); return timeouts.length; }, clearTimeout() {},
     setInterval: () => 1, clearInterval() {},
     media: {
@@ -32,7 +33,7 @@ function setup() {
       createAVPlayer: async () => {
         const player = {
           handlers: {}, on(name, cb) { this.handlers[name] = cb; },
-          async release() {}, async setMediaSource() {}, async pause() {}
+          async release() {}, async setMediaSource() {}, async pause() {}, async play() { calls.push(['play']); }
         };
         players.push(player);
         return player;
@@ -70,16 +71,16 @@ async function playing() {
     await drain();
     assert.equal(model.isPlaying, false);
     assert.equal(model.errorMsg, '');
-    assert.deepEqual(calls, [['state', false], ['stop']]);
+    assert.deepEqual(calls, [['suspend']]);
     players[0].handlers.stateChange('paused');
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 1);
   }
   {
     const { model, players, calls } = await playing();
     players[0].pause = async () => { players[0].handlers.stateChange('paused'); };
     model.pauseOnly();
     await drain();
-    assert.deepEqual(calls, [['state', false], ['stop']]);
+    assert.deepEqual(calls, [['suspend']]);
   }
   {
     const { model, players } = await playing();
@@ -210,5 +211,55 @@ async function playing() {
     assert.deepEqual(events, [wifi, 0]);
     assert.equal(NetBinder.currentText(), '系统默认（蓝牙）');
   }
-  console.log('Passed 11 playback and route recovery scenarios with mocked HarmonyOS APIs');
+  {
+    const { model, players, calls } = await playing();
+    let finish;
+    players[0].currentTime = 3400;
+    players[0].pause = () => new Promise(resolve => { finish = resolve; });
+    model.pauseOnly();
+    model.resume();
+    finish();
+    await drain();
+    assert.equal(model.positionMs, 3400);
+    assert.deepEqual(calls, [['suspend'], ['play']]);
+  }
+  {
+    const { model, players } = setup();
+    model.restore(fixture, 0, 1234);
+    assert.equal(model.positionMs, 1234);
+    assert.equal(players.length, 0);
+    model.resume();
+    await model.chain;
+    assert.equal(players.length, 1);
+    assert.equal(model.positionMs, 1234);
+  }
+  const cursor = { id: 'as:page:100:as%3Asongs', sortKey: 'SortName', ascending: true };
+  const second = { id: 'song-101', type: 'Audio', name: '101', artistNames: '', runTimeTicks: 10000 };
+  {
+    const requests = [];
+    const { model } = setup({ source: 'audio_station', getItems: (...args) => {
+      requests.push(args);
+      return Promise.resolve([{ ...second, id: 'fixture' }, second]);
+    } });
+    model.playCatalog(fixture, 0, cursor);
+    await model.chain;
+    model.next(); model.next();
+    await drain(); await model.chain;
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0][1], cursor.id);
+    assert.equal(model.currentId, second.id);
+    assert.equal(model.queue.length, 2);
+  }
+  {
+    let resolve;
+    const { model } = setup({ source: 'audio_station', getItems: () => new Promise(r => { resolve = r; }) });
+    model.playCatalog(fixture, 0, cursor);
+    await model.chain;
+    model.next();
+    await model.stop();
+    resolve([second]);
+    await drain();
+    assert.equal(model.currentId, '');
+  }
+  console.log('Passed 15 playback, pagination and route scenarios with mocked HarmonyOS APIs');
 })().catch(error => { console.error(error); process.exitCode = 1; });

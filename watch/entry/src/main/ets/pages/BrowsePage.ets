@@ -9,6 +9,7 @@ import { MediaItem } from '../common/JellyfinClient';
 import { MusicClient, activeSource } from '../common/MusicClient';
 import { playerModel, PlayerModel, TrackInfo } from '../common/PlayerModel';
 import { AppConfig } from '../common/AppConfig';
+import { QueuePageCursor, isNextQueuePage } from '../common/QueuePage';
 import { CtxHolder } from '../common/CtxHolder';
 import { NetBinder } from '../common/NetBinder';
 import { MenuPanel } from '../views/MenuPanel';
@@ -47,6 +48,9 @@ export struct BrowsePage {
   private visible: boolean = false;
   private loadEpoch: number = 0;
   @State entries: MediaItem[] = [];
+  private loadedPage: string = '';
+  private loadedSort: string = '';
+  private loadedAscending: boolean = true;
   @State loading: boolean = false;
   @State errorMsg: string = '';
   @State player: PlayerModel = playerModel;
@@ -135,11 +139,17 @@ export struct BrowsePage {
   private async loadCurrent(): Promise<void> {
     const epoch: number = ++this.loadEpoch;
     const token: string = this.accessToken;
+    const parent: string = this.parentId;
+    const sort: string = this.sortKey;
+    const ascending: boolean = this.sortAsc;
     this.loading = true;
     this.errorMsg = '';
     try {
-      const entries = await this.newClient().getItems(this.userId, this.parentId, this.sortKey, this.sortAsc);
+      const entries = await this.newClient().getItems(this.userId, parent, sort, ascending);
       if (!this.visible || epoch !== this.loadEpoch || token !== AppStorage.get<string>('accessToken')) { return; }
+      this.loadedPage = parent;
+      this.loadedSort = sort;
+      this.loadedAscending = ascending;
       this.entries = entries;
       const t: number = setTimeout(() => {
         clearTimeout(t);
@@ -154,10 +164,10 @@ export struct BrowsePage {
 
 
 
-  private savePlayState(tracks: TrackInfo[], index: number): void {
+  private savePlayState(tracks: TrackInfo[], index: number, page: QueuePageCursor | null): void {
     // path 记录的是"歌曲所在的文件夹 id 链"（含当前文件夹，即本页的 pathIds），
     // 浏览页按前缀匹配：中间层定位下一级文件夹，最后一层定位歌曲本身
-    const st = JSON.stringify({ path: this.pathIds, queue: tracks, index: index });
+    const st = JSON.stringify({ path: this.pathIds, queue: tracks, index: index, nextPage: page });
     const ctx = CtxHolder.ctx;
     if (ctx !== null) { AppConfig.savePlayState(ctx, st).catch((): void => {}); }
   }
@@ -214,8 +224,17 @@ export struct BrowsePage {
           });
         }
       }
-      this.savePlayState(tracks, tapIndex);
-      playerModel.requestPlay(tracks, tapIndex);
+      let page: QueuePageCursor | null = null;
+      if (activeSource() === 'audio_station') {
+        for (const e of this.entries) {
+          if (e.type !== 'Audio' && isNextQueuePage(this.loadedPage, e.id)) {
+            page = { id: e.id, sortKey: this.loadedSort, ascending: this.loadedAscending };
+            break;
+          }
+        }
+      }
+      this.savePlayState(tracks, tapIndex, page);
+      playerModel.playCatalog(tracks, tapIndex, page);
       return;
     }
     const ids: string[] = [];

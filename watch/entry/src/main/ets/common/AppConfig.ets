@@ -1,5 +1,5 @@
 /**
- * 本地持久化（preferences）：服务器地址、登录 token、用户信息、
+ * 本地持久化（preferences）：服务器地址与非机密设置；会话只在系统资产库、
  * 排序方式、播放状态（队列+下标+浏览路径，用于重启恢复续播与层级定位）。
  */
 
@@ -20,6 +20,7 @@ const KEY_SORT_ASC: string = 'sort_asc';
 const KEY_BITRATE: string = 'max_bitrate';
 const KEY_CODEC: string = 'audio_codec';
 const KEY_DEVICE_ID: string = 'device_id';
+const KEY_REMEMBER_SESSION: string = 'remember_session_enabled';
 const KEY_PLAY_STATE: string = 'play_state';
 
 export class AppConfig {
@@ -48,12 +49,14 @@ export class AppConfig {
     await prefs.flush();
   }
 
-/** 清除旧明文凭证，W1 不持久化登录凭证 */
-  static async saveAuth(ctx: common.Context, accessToken: string, userId: string, userName: string): Promise<void> {
+  static async remembered(ctx: common.Context): Promise<boolean> {
     const prefs = await preferences.getPreferences(ctx, storeName());
-    await prefs.delete(KEY_ACCESS_TOKEN);
-    await prefs.delete(KEY_USER_ID);
-    await prefs.delete(KEY_USER_NAME);
+    return (await prefs.get(KEY_REMEMBER_SESSION, false)) === true;
+  }
+
+  static async setRemembered(ctx: common.Context, enabled: boolean): Promise<void> {
+    const prefs = await preferences.getPreferences(ctx, storeName());
+    await prefs.put(KEY_REMEMBER_SESSION, enabled);
     await prefs.flush();
   }
 
@@ -137,7 +140,7 @@ export class AppConfig {
     if (name === 'watch6bridge_synology_config') {
       AppConfig.memorySession = token;
       AppConfig.memoryQueue = payload;
-      return;
+      if (AppStorage.get<boolean>('savedLogin') !== true || !server.startsWith('https://')) { return; }
     }
     const wrapped: string = wrapQueue(server, user, payload);
     AppConfig.queueWrites = AppConfig.queueWrites.then(async (): Promise<void> => {
@@ -157,7 +160,8 @@ export class AppConfig {
     const user: string = AppStorage.get<string>('userId') ?? '';
     if (token.length === 0) { return ''; }
     if (name === 'watch6bridge_synology_config') {
-      return AppConfig.memorySession === token ? AppConfig.memoryQueue : '';
+      if (AppConfig.memorySession === token) { return AppConfig.memoryQueue; }
+      if (AppStorage.get<boolean>('savedLogin') !== true || !server.startsWith('https://')) { return ''; }
     }
     await AppConfig.queueWrites;
     const prefs = await preferences.getPreferences(ctx, name);
@@ -174,6 +178,7 @@ export class AppConfig {
     await AppConfig.queueWrites;
     const prefs = await preferences.getPreferences(ctx, name);
     await prefs.delete(KEY_PLAY_STATE);
+    await prefs.delete(KEY_REMEMBER_SESSION);
     await prefs.delete(KEY_ACCESS_TOKEN);
     await prefs.delete(KEY_USER_ID);
     await prefs.delete(KEY_USER_NAME);
