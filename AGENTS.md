@@ -8,7 +8,7 @@
 
 ## 当前工作线：WATCH 6 音乐（dev/watch-music）
 
-- 优先 Jellyfin → Audio Station（DSM 7.1.1-42962 / 套件 7.0.3）→ Navidrome。只开发独立手表应用，暂停 Android、活动同步及其他业务。
+- 独立手表应用只维护 Jellyfin 和 Audio Station（DSM 7.1.1-42962 / 套件 7.0.3）两个音源。Navidrome / OpenSubsonic 的登录、曲库与播放已取消，不纳入开发、测试或发布验收。Android、活动同步及其他业务继续暂停。
 - 先读 [音乐开发计划](doc/WATCH_MUSIC_PLAN.md) 与 [HAP 构建预研](doc/WATCH_HAP_BUILD.md)。以下历史手机伴侣规则仅适用于暂停工作线。
 - 只改 watch/、相关文档及明确授权的手表 CI。保持 code/fintune/、android/、main 不变。公开仓库不得提交真实账号、服务器地址、SID、Token 或签名材料。
 

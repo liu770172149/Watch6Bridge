@@ -9,7 +9,7 @@
 - Stream v2 stream；transcode 使用 /0.mp3 和 format=mp3。Cover v1 getsongcover；Lyrics v2 getlyrics，返回文本/LRC 复用现有解析。
 - 登录后 SID/SynoToken 仅内存；业务 POST 使用表单，二进制流和封面按参考使用临时 URL 参数。不得持久化或主动输出完整 URL，反向代理访问日志也需注意脱敏。HTTPS 有效证书；不使用忽略证书选项。
 - 仅原始音频、MP3（服务器报告能力时），无 AAC 转码、码率选择、群晖服务端时间偏移；断点走 AVPlayer seek，失败提示。退出/切换停止并尽力 logout，106/107/119 重新登录；不保存密码，不自动续期。
-- Jellyfin 与 Audio Station 独立 Preferences，当前仅一个活动会话，切换需重新登录。群晖不恢复旧队列，队列不保存含凭证 URL。Navidrome 不接入。
+- Jellyfin 与 Audio Station 独立 Preferences，当前仅一个活动会话，切换需重新登录。群晖不恢复旧队列，队列不保存含凭证 URL。项目仅维护 Jellyfin 和 Audio Station；Navidrome / OpenSubsonic 接入已取消，见[音乐开发计划](WATCH_MUSIC_PLAN.md)。
 - 真实 NAS 接口、OTP、网络重定向、权限、封面、音频流、后台播放及断网行为待使用者真机验证。测试只用合成数据；不上传真实 NAS 信息。
 
 

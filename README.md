@@ -8,4 +8,4 @@
 - [开发进度](doc/PROGRESS.md)
 - [FinTune 参考源码](code/fintune/README.md)（原始快照不变）
 
-当前 W1 迁移源码尚未经过 HarmonyOS 编译或真机验收；无可安装的新 HAP。旧 Android 开发历史保留。公开仓库不接收真实服务器凭证及签名材料。
+v0.3.5-dev 已通过 HAP 构建，产物未签名；完整双音源真机验收仍待执行。旧 Android 开发历史保留。公开仓库不接收真实服务器凭证及签名材料。
