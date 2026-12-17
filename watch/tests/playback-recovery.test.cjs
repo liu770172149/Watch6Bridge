@@ -10,6 +10,7 @@ function load(name, exports, bindings = {}) {
     .replace(/^import .*;$/gm, '').replace(/^@Observed\s*$/gm, '').replace(/^export /gm, '');
   return new Function(...Object.keys(bindings), stripTypeScriptTypes(code) + '\nreturn {' + exports + '};')(...Object.values(bindings));
 }
+const { SleepTimer } = load('SleepTimer', 'SleepTimer');
 const { PlaybackIntent } = load('PlaybackIntent', 'PlaybackIntent');
 const timeline = load('PlaybackTimeline', 'RetryBudget, mediaSeekPosition, preferredDuration');
 const hilog = { warn() {}, info() {}, error() {} };
@@ -22,8 +23,8 @@ function setup(opts = {}) {
   })[key] };
   const NetBinder = { bindBest: async url => calls.push(['best', url]), bindFallback: async url => calls.push(['fallback', url]) };
   const { PlayerModel } = load('PlayerModel', 'PlayerModel', {
-    PlaybackIntent, ...timeline, boundedPosition: (v, d) => Math.min(v, d),
-    isNextQueuePage: (from, to) => Number(to.split(':')[2]) > Number(from.split(':')[2]), hilog, AppStorage, CtxHolder: { ctx: null },
+    PlaybackIntent, SleepTimer, ...timeline, boundedPosition: (v, d) => Math.min(v, d),
+    isNextQueuePage: (from, to) => Number(to.split(':')[2]) > Number(from.split(':')[2]), hilog, AppStorage, CtxHolder: { ctx: opts.ctx ?? null }, AppConfig: opts.appConfig,
     SessionService: { updateState: state => calls.push(['state', state]), stop: () => calls.push(['stop']), suspend: () => calls.push(['suspend']) },
     NetBinder, Date: { now: () => now },
     MusicClient: class { setToken() {} getItems(...args) { return opts.getItems(...args); } stream() { return { url: 'https://music.example.test/fixture', headers: {}, offsetMs: 0 }; } },
@@ -44,7 +45,7 @@ function setup(opts = {}) {
     }
   });
   const tick = () => { now += 2000; for (const cb of [...intervals.values()]) cb(); };
-  return { model: new PlayerModel(), calls, timeouts, players, intervals, tick, NetBinder };
+  return { model: new PlayerModel(), calls, timeouts, players, intervals, tick, NetBinder, advanceClock: n => { now += n; } };
 }
 const fixture = [{ id: 'fixture', name: 'Track', artist: '', url: '', durationMs: 20000 }];
 async function playing() {
@@ -329,5 +330,77 @@ async function playing() {
     tick();
     assert.equal(checkpoints, 1);
   }
-  console.log('Passed 19 playback, pagination and route scenarios with mocked HarmonyOS APIs');
+  // Track completion must not advance, and termination must wait for the strict bookmark write.
+  {
+    const events = [];
+    let flush;
+    const { model, players } = setup({
+      ctx: { terminateSelf: async () => events.push('exit') },
+      appConfig: {
+        loadPlayState: async () => '',
+        savePlayState: async (_, json, strict) => {
+          if (strict) {
+            events.push(['save', JSON.parse(json).positionMs]);
+            await new Promise(r => { flush = r; });
+          }
+        }
+      }
+    });
+    model.requestPlay([...fixture, { ...fixture[0], id: 'second' }], 0);
+    await model.chain;
+    players[0].release = async () => { events.push('release'); };
+    model.setSleepTimer(-1);
+    players[0].handlers.stateChange('completed');
+    await drain();
+    assert.equal(players.length, 1);
+    assert.deepEqual(events, [['save', 0], 'release']);
+    flush();
+    await drain();
+    assert.equal(events.at(-1), 'exit');
+  }
+  // A cancelled timer callback is inert; minutes save the live position, not stale UI progress.
+  {
+    const events = [];
+    const { model, players, timeouts, advanceClock } = setup({
+      ctx: { terminateSelf: async () => events.push('exit') },
+      appConfig: {
+        loadPlayState: async () => '',
+        savePlayState: async (_, json, strict) => { if (strict) events.push(JSON.parse(json).positionMs); }
+      }
+    });
+    model.requestPlay(fixture, 0);
+    await model.chain;
+    model.playerState = 'playing';
+    players[0].currentTime = 12345;
+    model.setSleepTimer(15);
+    model.setSleepTimer(30);
+    advanceClock(15 * 60000);
+    timeouts[0]();
+    await drain();
+    assert.deepEqual(events, []);
+    advanceClock(15 * 60000);
+    timeouts[1]();
+    await drain();
+    assert.deepEqual(events, [12345, 'exit']);
+  }
+  // A failed persistent write stops playback but doesn't exit and hide the failure.
+  {
+    let terminated = false;
+    const { model, players } = setup({
+      ctx: { terminateSelf: async () => { terminated = true; } },
+      appConfig: {
+        loadPlayState: async () => '',
+        savePlayState: async (_, __, strict) => { if (strict) throw Error('write failed'); }
+      }
+    });
+    model.requestPlay(fixture, 0);
+    await model.chain;
+    model.setSleepTimer(-1);
+    players[0].handlers.stateChange('completed');
+    await drain();
+    assert.equal(terminated, false);
+    assert.match(model.errorMsg, /保存进度失败/);
+    assert.equal(model.isPlaying, false);
+  }
+  console.log('Passed 22 playback, pagination, sleep and route scenarios with mocked HarmonyOS APIs');
 })().catch(error => { console.error(error); process.exitCode = 1; });

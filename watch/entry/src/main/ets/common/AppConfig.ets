@@ -130,7 +130,7 @@ export class AppConfig {
   }
 
 /** 持久化播放状态：JSON 字符串含 浏览路径 path / 播放队列 queue / 下标 index，用于重启恢复续播与层级定位 */
-  static async savePlayState(ctx: common.Context, json: string): Promise<void> {
+  static async savePlayState(ctx: common.Context, json: string, strict: boolean = false): Promise<void> {
     const name: string = storeName();
     const token: string = AppStorage.get<string>('accessToken') ?? '';
     const server: string = AppStorage.get<string>('serverUrl') ?? '';
@@ -143,14 +143,15 @@ export class AppConfig {
       if (AppStorage.get<boolean>('savedLogin') !== true || !server.startsWith('https://')) { return; }
     }
     const wrapped: string = wrapQueue(server, user, payload);
-    AppConfig.queueWrites = AppConfig.queueWrites.then(async (): Promise<void> => {
+    const write = AppConfig.queueWrites.then(async (): Promise<void> => {
       if (token !== AppStorage.get<string>('accessToken') || name !== storeName()) { return; }
       const prefs = await preferences.getPreferences(ctx, name);
       if (token !== AppStorage.get<string>('accessToken') || name !== storeName()) { return; }
       await prefs.put(KEY_PLAY_STATE, wrapped);
       await prefs.flush();
-    }).catch((): void => {});
-    await AppConfig.queueWrites;
+    });
+    AppConfig.queueWrites = write.catch((): void => {});
+    await (strict ? write : AppConfig.queueWrites);
   }
 
   static async loadPlayState(ctx: common.Context): Promise<string> {

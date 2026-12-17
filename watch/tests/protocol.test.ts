@@ -6,7 +6,7 @@ import { normalizeSynologyServer, apiUrl, discoveryUrl, readApi, DiscoveredApi }
 
 import { PlaybackIntent } from './common/PlaybackIntent';
 
-import { sessionHeaders, loginMessage, versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext } from './sources/synology/SynologyProtocol';
+import { sessionHeaders, loginMessage, versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext, catalogRequest, mapCatalog, PLAYLIST_API, ALBUM_API, ARTIST_API, SONG_API } from './sources/synology/SynologyProtocol';
 
 import { sanitizeQueue, wrapQueue, unwrapQueue } from './common/QueueState';
 import { mediaSeekPosition, preferredDuration, retryAllowed, RetryBudget } from './common/PlaybackTimeline';
@@ -210,4 +210,41 @@ const checkpoint = JSON.stringify({path:[], queue:[{id:'x',name:'n',artist:'a',d
 equal(JSON.parse(unwrapQueue(base,'owner',wrapQueue(base,'owner',checkpoint))).positionMs,1234);
 equal(JSON.parse(sanitizeQueue(checkpoint)).nextPage.id,nextPageId('as:songs',100));
 equal(unwrapQueue(base,'other',wrapQueue(base,'owner',checkpoint)),'');
+const playlistList = pageTarget('as:playlists');
+const playlistListReq = catalogRequest(playlistList, 100, 'SortName', true);
+equal(playlistListReq.api, PLAYLIST_API);
+const lists = mapCatalog({ playlists: [{ id: 'personal/甲&乙', name: '收藏单' }], total: 1 }, playlistListReq, playlistList, 100);
+equal(lists.items[0].type, 'Folder');
+const playlistPage = pageTarget(nextPageId(lists.items[0].id, 100));
+const playlistReq = catalogRequest(playlistPage, 100, 'SortName', false);
+equal(playlistReq.params['id'], 'personal/甲&乙');
+equal(playlistReq.params['offset'], '100');
+equal(playlistReq.params['sort_direction'], 'ASC');
+equal(playlistReq.method, 'getinfo');
+const playlistRows = { playlists: [{ id: 'personal/甲&乙', songs_offset: 100, songs_total: 103,
+  additional: { songs: [{ id: 'music_7' }, { id: 'music_2' }] } }] };
+const playlistPageResults = mapCatalog(playlistRows, playlistReq, playlistPage, 100);
+equal(playlistPageResults.items[0].id, 'music_7');
+equal(playlistPageResults.items[1].id, 'music_2');
+equal(playlistPageResults.next, 102);
+rejects(() => mapCatalog({ playlists: [{ id: 'wrong', songs: [] }] }, playlistReq, playlistPage, 100));
+rejects(() => mapCatalog({ playlists: [{ id: 'personal/甲&乙', songs_offset: 0, songs: [{ id: 'music_7' }] }] },
+  playlistReq, playlistPage, 100));
+const albumPage = pageTarget('as:albums');
+const albumReq = catalogRequest(albumPage, 100, 'AlbumArtist', true);
+equal(albumReq.api, ALBUM_API);
+const albumFolder = mapCatalog({ albums: [{ name: 'A|名', album_artist: 'B%名' }] }, albumReq, albumPage, 100).items[0];
+const albumSongs = catalogRequest(pageTarget(albumFolder.id), 100, 'SortName', true);
+equal(albumSongs.api, SONG_API);
+equal(albumSongs.params['album'], 'A|名');
+equal(albumSongs.params['album_artist'], 'B%名');
+const artistPage = pageTarget('as:artists');
+const artistReq = catalogRequest(artistPage, 100, 'SortName', true);
+equal(artistReq.api, ARTIST_API);
+const artistFolder = mapCatalog({ artists: [{ name: 'A/B:歌手' }] }, artistReq, artistPage, 100).items[0];
+equal(catalogRequest(pageTarget(artistFolder.id), 100, 'SortName', true).params['artist'], 'A/B:歌手');
+equal(discoveryUrl(base).includes(PLAYLIST_API), true);
+equal(discoveryUrl(base).includes(ALBUM_API), true);
+equal(discoveryUrl(base).includes(ARTIST_API), true);
+
 console.log('Passed ' + passed + ' protocol/lifecycle assertions');

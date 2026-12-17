@@ -1,3 +1,4 @@
+import { FAVORITES_ID, FavoriteTrack, FavoritesStore } from './FavoritesStore';
 import { SavedLoginData } from './SavedLoginPolicy';
 import { JellyfinClient, AuthResult, SystemInfo, LibraryView, MediaItem, buildAuthHeader } from './JellyfinClient';
 import { SynologyClient } from '../sources/synology/SynologyClient';
@@ -59,10 +60,22 @@ export class MusicClient {
     return this.jellyfin.verifyToken(userId);
   }
   async getUserViews(userId: string): Promise<LibraryView[]> {
-    if (this.source === 'audio_station') { return this.synology.getUserViews(userId); }
-    return this.jellyfin.getUserViews(userId);
+    const views = this.source === 'audio_station' ? await this.synology.getUserViews(userId) :
+      await this.jellyfin.getUserViews(userId);
+    if (this.token.length > 0 && userId.length > 0) {
+      views.unshift({ id: FAVORITES_ID, name: '我的收藏', collectionType: 'music' });
+    }
+    return views;
   }
   async getItems(userId: string, parentId: string, sortBy: string, sortAsc: boolean): Promise<MediaItem[]> {
+    if (parentId === FAVORITES_ID) {
+      if (this.token.length === 0) { return []; }
+      const tracks = await FavoritesStore.list(this.source, this.getServerUrl(), userId);
+      return tracks.map((track: FavoriteTrack): MediaItem => ({
+        id: track.id, name: track.name, type: 'Audio', artistNames: track.artist,
+        runTimeTicks: track.durationMs * 10000
+      }));
+    }
     if (this.source === 'audio_station') { return this.synology.getItems(userId, parentId, sortBy, sortAsc); }
     return this.jellyfin.getItems(userId, parentId, sortBy, sortAsc);
   }

@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "io.github.liu770172149.watch6bridge",
     "vendor": "Watch6Bridge",
-    "versionCode": 8,
-    "versionName": "0.3.5-dev",
+    "versionCode": 9,
+    "versionName": "0.3.6-dev",
     "icon": "$media:bridge_icon",
     "label": "$string:app_name"
   }

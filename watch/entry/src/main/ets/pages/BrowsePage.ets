@@ -1,3 +1,4 @@
+import { FAVORITES_ID } from '../common/FavoritesStore';
 /**
  * 文件夹浏览路由页（系统路由表 name='browse'）。
  * 通过 AppStorage 'browseTarget' 传递 BrowseParam（目标文件夹 id/名称/路径 id 链），
@@ -64,6 +65,12 @@ export struct BrowsePage {
   @StorageProp('userId') userId: string = '';
   @StorageProp('sortKey') sortKey: string = 'SortName';
   @StorageProp('sortAsc') sortAsc: boolean = true;
+  @StorageProp('favoritesVersion') @Watch('onFavoritesChanged') favoritesVersion: number = 0;
+
+  private onFavoritesChanged(): void {
+    if (this.visible && this.parentId === FAVORITES_ID) { this.loadCurrent(); }
+  }
+
   private navStack: NavPathStack = new NavPathStack();
   private listScroller: Scroller = new Scroller();
   private savedPath: string[] = [];

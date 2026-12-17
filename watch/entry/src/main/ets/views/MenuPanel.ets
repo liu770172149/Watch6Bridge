@@ -1,3 +1,6 @@
+import { playerModel, PlayerModel } from '../common/PlayerModel';
+import { SleepPicker } from './SleepPicker';
+import { sleepOptionLabel } from '../common/SleepTimer';
 /**
  * 全局统一菜单组件：首页与文件夹页共用。
  * 排序（展开/返回/升降序）、网络状态与重绑、退出登录、更换服务器、关闭应用。
@@ -20,6 +23,8 @@ export struct MenuPanel {
   @StorageProp('synologyMp3') synologyMp3: boolean = false;
   @StorageProp('musicSource') musicSource: string = 'jellyfin';
   @StorageProp('audioCodec') audioCodec: string = 'mp3';
+  @State sleepPick: boolean = false;
+  @State player: PlayerModel = playerModel;
   @State sortExpanded: boolean = false;
   @State settingsExpanded: boolean = false;
   @State codecPick: boolean = false;
@@ -172,6 +177,7 @@ export struct MenuPanel {
   }
 
   private exitApp(): void {
+    playerModel.setSleepTimer(0);
     const ctx = CtxHolder.ctx;
     if (ctx !== null) {
       ctx.terminateSelf().catch((): void => {});
@@ -227,7 +233,16 @@ export struct MenuPanel {
   build() {
     Scroll() {
       Column({ space: 8 }) {
-        if (!this.sortExpanded && !this.settingsExpanded && !this.codecPick && !this.bitratePick) {
+        if (this.sleepPick) {
+          SleepPicker({
+            mode: this.player.sleepMode,
+            onSelect: (mode: number): void => {
+              playerModel.setSleepTimer(mode);
+              this.sleepPick = false;
+            },
+            onClose: (): void => { this.sleepPick = false; }
+          })
+        } else if (!this.sortExpanded && !this.settingsExpanded && !this.codecPick && !this.bitratePick) {
           Text('菜单')
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
@@ -274,6 +289,9 @@ export struct MenuPanel {
           Text('播放设置')
             .fontSize(13)
             .fontWeight(FontWeight.Bold)
+          this.valueRow('睡眠定时', sleepOptionLabel(this.player.sleepMode), true, (): void => {
+            this.sleepPick = true;
+          })
           this.valueRow('转码格式', this.codecLabel(), true, (): void => {
             this.codecPick = true;
           })

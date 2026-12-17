@@ -1,3 +1,5 @@
+import { FavoritesStore } from '../common/FavoritesStore';
+import { SleepPicker } from '../views/SleepPicker';
 /**
  * 播放详情路由页（name='player'）。
  * 封面+播放进度环（Circle 描边方案，AVPlayer duration 不可靠时用 Jellyfin RunTimeTicks 兜底）、
@@ -7,7 +9,7 @@
 import { audio } from '@kit.AudioKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { playerModel, PlayerModel, TrackInfo } from '../common/PlayerModel';
-import { MusicClient } from '../common/MusicClient';
+import { MusicClient, activeSource } from '../common/MusicClient';
 import { StreamRequest } from '../sources/MusicSourceProvider';
 import { http } from '@kit.NetworkKit';
 import { image } from '@kit.ImageKit';
@@ -17,6 +19,11 @@ struct PlayerPage {
   @State player: PlayerModel = playerModel;
   @StorageProp('serverUrl') serverUrl: string = '';
   @StorageProp('accessToken') accessToken: string = '';
+  @StorageProp('userId') userId: string = '';
+  @State favorite: boolean = false;
+  @State favoriteBusy: boolean = false;
+  @State sleepOpen: boolean = false;
+  @State remainingSleep: string = '';
   @State playlistOpen: boolean = false;
   @State volumeOpen: boolean = false;
   @State volumeVal: number = 0;
@@ -44,6 +51,8 @@ struct PlayerPage {
   aboutToAppear(): void {
     this.visible = true;
     this.lastTrackId = '';
+    this.remainingSleep = playerModel.sleepLabel();
+    this.refreshFavorite();
     this.startUiTicker();
     this.audioMgr.getVolume(audio.AudioVolumeType.MEDIA).then((v: number): void => {
       if (this.visible) { this.crownVol = v; }
@@ -90,10 +99,13 @@ struct PlayerPage {
   private startUiTicker(): void {
     this.stopUiTicker();
     this.uiTicker = setInterval(() => {
+      const label: string = playerModel.sleepLabel();
+      if (label !== this.remainingSleep) { this.remainingSleep = label; }
       this.ringPos = playerModel.positionMs;
       this.ringDur = playerModel.durationMs > 0 ? playerModel.durationMs : 1;
       if (playerModel.currentId !== this.lastTrackId) {
         this.lastTrackId = playerModel.currentId;
+        this.refreshFavorite();
         this.coverFail = false;
         this.coverRetry = 0;
         this.coverEpoch += 1;
@@ -105,6 +117,37 @@ struct PlayerPage {
         this.loadCover();
       }
     }, 1000);
+  }
+
+  private async refreshFavorite(): Promise<void> {
+    const id: string = playerModel.currentId;
+    const source: string = activeSource();
+    const server: string = this.serverUrl;
+    const user: string = this.userId;
+    const token: string = this.accessToken;
+    this.favorite = false;
+    if (id.length === 0 || token.length === 0) { return; }
+    try {
+      const saved: boolean = await FavoritesStore.isFavorite(source, server, user, id);
+      if (this.visible && id === playerModel.currentId && token === this.accessToken &&
+          user === this.userId && server === this.serverUrl && source === activeSource()) { this.favorite = saved; }
+    } catch (error) {}
+  }
+
+  private async toggleFavorite(): Promise<void> {
+    const id: string = playerModel.currentId;
+    if (this.favoriteBusy || id.length === 0 || this.accessToken.length === 0 || this.userId.length === 0) { return; }
+    this.favoriteBusy = true;
+    try {
+      await FavoritesStore.toggle(activeSource(), this.serverUrl, this.userId, {
+        id: id, name: playerModel.trackName, artist: playerModel.artistName, durationMs: playerModel.durationMs
+      });
+      await this.refreshFavorite();
+    } catch (error) {
+      if (this.visible && id === playerModel.currentId) { playerModel.errorMsg = '收藏保存失败，或已达到 500 首上限'; }
+    } finally {
+      this.favoriteBusy = false;
+    }
   }
 
   private stopUiTicker(): void {
@@ -357,6 +400,12 @@ struct PlayerPage {
           }
           .width('100%')
 
+          if (this.player.sleepMode !== 0) {
+            Text(this.remainingSleep.length > 0 ? this.remainingSleep : this.player.sleepLabel())
+              .fontSize(10).fontColor('#FF71D8A7')
+              .onClick((): void => { this.sleepOpen = true; })
+          }
+
           if (this.player.errorMsg.length > 0) {
             Text(this.player.errorMsg)
               .fontSize(11)
@@ -443,13 +492,20 @@ struct PlayerPage {
           .layoutWeight(1)
           .offset({ y: -6 })
 
-          Row({ space: 26 }) {
+          Row({ space: 18 }) {
             Image(this.modeIcon())
               .width(20)
               .height(20)
               .onClick(() => {
                 playerModel.cycleMode();
               })
+            Button() {
+              Text(this.favorite ? '♥' : '♡')
+                .fontSize(19).fontColor(this.favorite ? '#FFE84026' : '#FFFFFFFF')
+            }
+            .width(26).height(26).backgroundColor(Color.Transparent)
+            .enabled(!this.favoriteBusy && this.player.currentId.length > 0)
+            .onClick((): void => { this.toggleFavorite(); })
             Image($r('app.media.speaker_icon'))
               .width(20)
               .height(20)
@@ -511,6 +567,19 @@ struct PlayerPage {
           }
         })
 
+        if (this.sleepOpen) {
+          Column() {
+            SleepPicker({
+              mode: this.player.sleepMode,
+              onSelect: (mode: number): void => {
+                playerModel.setSleepTimer(mode);
+                this.remainingSleep = playerModel.sleepLabel();
+                this.sleepOpen = false;
+              },
+              onClose: (): void => { this.sleepOpen = false; }
+            })
+          }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor('#EE171717')
+        }
         if (this.playlistOpen) {
           this.playlistView();
         }
@@ -538,6 +607,7 @@ struct PlayerPage {
     })
 /** 返回链：先关播放列表/音量弹层，弹层都关了才允许系统弹出详情页（回到曲库） */
     .onBackPressed(() => {
+      if (this.sleepOpen) { this.sleepOpen = false; return true; }
       if (this.playlistOpen) {
         this.playlistOpen = false;
         return true;

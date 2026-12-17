@@ -22,7 +22,7 @@ export function normalizeSynologyServer(input: string): string {
 export const AUDIO_STATION_APIS: string[] = [
   'SYNO.API.Auth', 'SYNO.AudioStation.Info', 'SYNO.AudioStation.Folder',
   'SYNO.AudioStation.Song', 'SYNO.AudioStation.Stream', 'SYNO.AudioStation.Cover',
-  'SYNO.AudioStation.Lyrics'
+  'SYNO.AudioStation.Lyrics', 'SYNO.AudioStation.Playlist', 'SYNO.AudioStation.Album', 'SYNO.AudioStation.Artist'
 ];
 
 export interface DiscoveredApi {

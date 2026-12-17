@@ -6,13 +6,12 @@ import { AuthResult, SystemInfo, LibraryView, MediaItem } from '../../common/Jel
 import { normalizeSynologyServer } from './SynologyApiDiscovery';
 import { StreamRequest } from '../MusicSourceProvider';
 import { apiUrl, discoveryUrl, readApi, DiscoveryResponse, DiscoveredApi } from './SynologyApiDiscovery';
-import { sessionHeaders, versionFor, encodeParams, requestParams, expiredCode, errorText, mapItem, CatalogItem,
-  CatalogPage, pageTarget, nextPageId, mediaRequest, catalogRows, catalogNext, SynoData, SynoResponse, SynoItem } from './SynologyProtocol';
+import { sessionHeaders, versionFor, encodeParams, requestParams, expiredCode, errorText,
+  CatalogPage, pageTarget, nextPageId, mediaRequest, SynoData, SynoResponse,
+  catalogRequest, mapCatalog, PLAYLIST_API, ALBUM_API, ARTIST_API, SONG_API, FOLDER_API } from './SynologyProtocol';
 
 const AUTH: string = 'SYNO.API.Auth';
 const INFO: string = 'SYNO.AudioStation.Info';
-const FOLDER: string = 'SYNO.AudioStation.Folder';
-const SONG: string = 'SYNO.AudioStation.Song';
 const STREAM: string = 'SYNO.AudioStation.Stream';
 const COVER: string = 'SYNO.AudioStation.Cover';
 const LYRICS: string = 'SYNO.AudioStation.Lyrics';
@@ -66,8 +65,8 @@ export class SynologyClient {
   private async discover(): Promise<DiscoveryResponse> {
     await NetBinder.bindBest(this.serverUrl);
     const raw = JSON.parse(await this.send(discoveryUrl(this.serverUrl), http.RequestMethod.GET)) as DiscoveryResponse;
-    // Optional cover/lyrics/song APIs are checked only when used.
-    for (const name of [AUTH, INFO, FOLDER, STREAM]) {
+    // Optional catalog and metadata APIs are checked only when used.
+    for (const name of [AUTH, INFO, FOLDER_API, STREAM]) {
       const api = readApi(raw, name);
       apiUrl(this.serverUrl, api, versionFor(api, name === AUTH ? 6 : 2));
     }
@@ -179,38 +178,44 @@ export class SynologyClient {
   }
   async getUserViews(_userId: string): Promise<LibraryView[]> {
     const session = this.requireSession();
-    const out: LibraryView[] = [{ id: 'as:folders', name: '文件夹', collectionType: 'music' }];
-    if (session.discovery.data?.[SONG] !== undefined) {
+    const out: LibraryView[] = [];
+    if (this.hasCatalog(session, PLAYLIST_API, 2)) {
+      out.push({ id: 'as:playlists', name: '歌单', collectionType: 'music' });
+    }
+    out.push({ id: 'as:folders', name: '文件夹', collectionType: 'music' });
+    if (this.hasCatalog(session, SONG_API, 3)) {
+      if (this.hasCatalog(session, ALBUM_API, 3)) {
+        out.push({ id: 'as:albums', name: '专辑', collectionType: 'music' });
+      }
+      if (this.hasCatalog(session, ARTIST_API, 4)) {
+        out.push({ id: 'as:artists', name: '歌手', collectionType: 'music' });
+      }
       out.push({ id: 'as:songs', name: '全部歌曲', collectionType: 'music' });
     }
     return out;
   }
+
+  private hasCatalog(session: SynologySession, name: string, wanted: number): boolean {
+    try {
+      const api = readApi(session.discovery, name);
+      apiUrl(session.server, api, versionFor(api, wanted));
+      return true;
+    } catch (error) { return false; }
+  }
+
   async getItems(_userId: string, parentId: string, sortBy: string, ascending: boolean): Promise<MediaItem[]> {
     const page: CatalogPage = pageTarget(parentId);
-    const songs: boolean = page.parent === 'as:songs';
-    const extra: Record<string, string> = {};
-    extra['library'] = 'all';
-    extra['additional'] = 'song_tag,song_audio';
-    extra['offset'] = String(page.offset);
-    extra['limit'] = String(PAGE_SIZE);
-    extra['sort_by'] = songs && sortBy === 'AlbumArtist' ? 'artist' : 'title';
-    extra['sort_direction'] = ascending ? 'ASC' : 'DESC';
-    if (!songs && page.parent !== 'as:folders') { extra['id'] = page.parent; }
-    const data = await this.authed(songs ? SONG : FOLDER, songs ? 3 : 2, 'list', extra);
-    const rows: SynoItem[] = catalogRows(data, songs);
-    const next: number = catalogNext(data, page.offset, rows.length, PAGE_SIZE);
-    const seen: Set<string> = new Set<string>();
+    const request = catalogRequest(page, PAGE_SIZE, sortBy, ascending);
+    const data = await this.authed(request.api, request.version, request.method, request.params);
+    const result = mapCatalog(data, request, page, PAGE_SIZE);
     const out: MediaItem[] = [];
-    for (const row of rows) {
-      const item: CatalogItem | null = mapItem(row, songs);
-      if (item !== null && !seen.has(item.id)) {
-        seen.add(item.id);
-        out.push({ id: item.id, name: item.name, type: item.type, artistNames: item.artistNames,
-          runTimeTicks: item.runTimeTicks });
-      }
+    for (const item of result.items) {
+      out.push({ id: item.id, name: item.name, type: item.type, artistNames: item.artistNames,
+        runTimeTicks: item.runTimeTicks });
     }
-    if (next >= 0) {
-      out.push({ id: nextPageId(page.parent, next), name: '下一页', type: 'Folder', artistNames: '', runTimeTicks: 0 });
+    if (result.next >= 0) {
+      out.push({ id: nextPageId(page.parent, result.next), name: '下一页', type: 'Folder',
+        artistNames: '', runTimeTicks: 0 });
     }
     return out;
   }

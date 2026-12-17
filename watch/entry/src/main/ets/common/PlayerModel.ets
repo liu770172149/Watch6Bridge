@@ -1,3 +1,4 @@
+import { SleepTimer } from './SleepTimer';
 /**
  * 全局播放模型（@Observed 单例）。
  * 封装 AVPlayer 生命周期（initialized -> prepare -> prepared -> play），
@@ -49,6 +50,12 @@ export class PlayerModel {
   mode: string = 'sequence';
   queue: TrackInfo[] = [];
   index: number = -1;
+  sleepMode: number = 0;
+  private sleep: SleepTimer = new SleepTimer();
+  private sleepHandle: number = -1;
+  private sleepGeneration: number = 0;
+  private bookmarkGeneration: number = 0;
+  private sleepFinishing: boolean = false;
   private nextPage: QueuePageCursor | null = null;
   private pageGeneration: number = 0;
   private fetchingNext: boolean = false;
@@ -89,7 +96,7 @@ export class PlayerModel {
    */
   requestPlay(tracks: TrackInfo[], index: number, resumeFrom: number = -1, automatic: boolean = false, serverOffset: boolean = false,
     useFallbackNetwork: boolean = false): void {
-    if (index < 0 || index >= tracks.length) {
+    if (this.sleepFinishing || index < 0 || index >= tracks.length) {
       return;
     }
     const token: string = AppStorage.get<string>('accessToken') ?? '';
@@ -303,6 +310,7 @@ export class PlayerModel {
       } else if (state === 'paused') {
         this.recordPause(p);
       } else if (state === 'completed') {
+        if (this.sleep.due(Date.now(), true)) { this.finishSleep(true); return; }
         this.stopTicker();
         this.isPlaying = false;
         this.positionMs = 0;
@@ -513,32 +521,104 @@ export class PlayerModel {
   checkpoint(): void { this.persistNow(); }
 
   private persistNow(): void {
+    if (!this.sleepFinishing) { this.writeBookmark().catch((): void => {}); }
+  }
+
+  private async writeBookmark(strict: boolean = false): Promise<void> {
+    const generation: number = ++this.bookmarkGeneration;
     this.lastCheckpointAt = Date.now();
     const ctx = CtxHolder.ctx;
-    if (ctx === null || this.queue.length === 0 || this.index < 0) {
-      return;
-    }
+    if (ctx === null || this.queue.length === 0 || this.index < 0) { return; }
     const source: string = activeSource();
     const token: string = AppStorage.get<string>('accessToken') ?? '';
+    const server: string = AppStorage.get<string>('serverUrl') ?? '';
+    const user: string = AppStorage.get<string>('userId') ?? '';
     const queue: TrackInfo[] = this.queue;
     const index: number = this.index;
     const page: QueuePageCursor | null = this.nextPage;
     const positionMs: number = this.resuming ? this.lastGoodPos : this.positionMs;
-    AppConfig.loadPlayState(ctx).then((raw: string): void => {
-      if (source !== activeSource() || token !== AppStorage.get<string>('accessToken') || token.length === 0 ||
-        queue !== this.queue || index !== this.index) { return; }
-      let path: string[] = [];
-      if (raw.length > 0) {
-        try {
-          const st = JSON.parse(raw) as RawPlayPath;
-          path = st.path ?? [];
-        } catch (error) {
-          path = [];
-        }
-      }
-      const st: string = JSON.stringify({ path: path, queue: queue, index: index, positionMs: positionMs, nextPage: page });
-      AppConfig.savePlayState(ctx, st).catch((): void => {});
-    }).catch((): void => {});
+    let path: string[] = [];
+    try {
+      const raw: string = await AppConfig.loadPlayState(ctx);
+      if (raw.length > 0) { path = (JSON.parse(raw) as RawPlayPath).path ?? []; }
+    } catch (error) {}
+    if (generation !== this.bookmarkGeneration || source !== activeSource() || token.length === 0 || token !== AppStorage.get<string>('accessToken') ||
+      server !== (AppStorage.get<string>('serverUrl') ?? '') || user !== (AppStorage.get<string>('userId') ?? '') ||
+      queue !== this.queue || index !== this.index) { return; }
+    const st: string = JSON.stringify({ path: path, queue: queue, index: index, positionMs: positionMs, nextPage: page });
+    await AppConfig.savePlayState(ctx, st, strict);
+  }
+
+  sleepLabel(): string { return this.sleep.label(Date.now()); }
+
+  setSleepTimer(mode: number): void {
+    if (this.sleepFinishing) { return; }
+    this.clearSleepTimer();
+    this.sleep.set(mode, Date.now());
+    this.sleepMode = this.sleep.mode;
+    if (this.sleepMode <= 0) { return; }
+    const generation: number = this.sleepGeneration;
+    this.scheduleSleep(generation);
+  }
+
+  private scheduleSleep(generation: number): void {
+    const delay: number = Math.max(0, this.sleep.deadline - Date.now());
+    this.sleepHandle = setTimeout((): void => {
+      if (generation !== this.sleepGeneration) { return; }
+      this.sleepHandle = -1;
+      if (this.sleep.due(Date.now(), false)) { this.finishSleep(false); }
+      else { this.scheduleSleep(generation); }
+    }, delay);
+  }
+
+  private clearSleepTimer(): void {
+    this.sleepGeneration += 1;
+    if (this.sleepHandle >= 0) { clearTimeout(this.sleepHandle); this.sleepHandle = -1; }
+    this.sleep.set(0, 0);
+    this.sleepMode = 0;
+  }
+
+  private finishSleep(completed: boolean): void {
+    if (this.sleepFinishing) { return; }
+    this.sleepFinishing = true;
+    this.clearSleepTimer();
+    const generation: number = this.sleepGeneration;
+    this.intent.stop();
+    this.cancelRetry();
+    this.invalidatePageFetch();
+    this.stopTicker();
+    const p: media.AVPlayer | null = this.avPlayer;
+    if (completed) {
+      this.positionMs = 0;
+      this.lastGoodPos = 0;
+      this.resuming = false;
+    } else if (p !== null && !this.resuming && this.playerState !== 'idle' && this.playerState !== 'initialized') {
+      const raw: number = p.currentTime;
+      if (raw >= 0) { this.positionMs = raw + this.timeOffset; }
+    }
+    this.isPlaying = false;
+    const saved = this.writeBookmark(true);
+    const release = this.releasePlayer();
+    const session = SessionService.stop();
+    this.completeSleep(generation, saved, release, session).catch((): void => {});
+  }
+
+  private async completeSleep(generation: number, saved: Promise<void>, release: Promise<void>,
+    session: Promise<void>): Promise<void> {
+    let savedOk: boolean = true;
+    try { await saved; } catch (error) { savedOk = false; }
+    try {
+      await release;
+      await session;
+      if (generation !== this.sleepGeneration) { return; }
+      if (!savedOk) { this.errorMsg = '睡眠定时已停止播放，但保存进度失败'; return; }
+      const ctx = CtxHolder.ctx;
+      if (ctx !== null) { await ctx.terminateSelf(); }
+    } catch (error) {
+      if (generation === this.sleepGeneration) { this.errorMsg = '睡眠定时已停止播放，退出失败'; }
+    } finally {
+      this.sleepFinishing = false;
+    }
   }
 
 /** 一曲播完自动推进：单曲循环=重播；随机=换随机下标；顺序=到队尾则停（手动切歌允许回卷到头） */
@@ -737,6 +817,7 @@ export class PlayerModel {
 
 /** 继续播放：播放器实例不在（被杀或冷启动恢复态）时，用已持久化的队列重新起播 */
   resume(): void {
+    if (this.sleepFinishing) { return; }
     if (this.queue.length === 0 || this.index < 0) { return; }
     const p: media.AVPlayer | null = this.avPlayer;
     if (p !== null && this.pausingPlayer === p) { this.resumeQueued = true; return; }
@@ -840,6 +921,7 @@ export class PlayerModel {
 
 /** 停止并清空整个播放状态（队列、进度、曲目信息） */
   async stop(): Promise<void> {
+    this.clearSleepTimer();
     this.invalidatePageFetch();
     this.nextPage = null;
     this.resumeQueued = false;

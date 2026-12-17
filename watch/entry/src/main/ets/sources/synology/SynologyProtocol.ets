@@ -4,6 +4,26 @@ import { StreamRequest } from '../MusicSourceProvider';
 export interface SynoTag { artist?: string; album_artist?: string; }
 export interface SynoAudio { duration?: number; }
 export interface SynoAdditional { song_tag?: SynoTag; song_audio?: SynoAudio; song_id?: string; }
+export const PLAYLIST_API: string = 'SYNO.AudioStation.Playlist';
+export const ALBUM_API: string = 'SYNO.AudioStation.Album';
+export const ARTIST_API: string = 'SYNO.AudioStation.Artist';
+export const SONG_API: string = 'SYNO.AudioStation.Song';
+export const FOLDER_API: string = 'SYNO.AudioStation.Folder';
+
+export interface SynoPlaylist {
+  id?: string;
+  name?: string;
+  songs?: SynoItem[];
+  songs_offset?: number;
+  songs_total?: number;
+  song_count?: number;
+  additional?: SynoPlaylistSongs;
+}
+export interface SynoPlaylistSongs {
+  songs?: SynoItem[];
+}
+export interface SynoAlbum { name?: string; album_artist?: string; display_artist?: string; }
+export interface SynoArtist { name?: string; }
 export interface SynoItem {
   id?: string;
   title?: string;
@@ -29,6 +49,11 @@ export interface SynoData {
   transcode_capability?: string[];
   items?: SynoItem[];
   songs?: SynoItem[];
+  playlists?: SynoPlaylist[];
+  albums?: SynoAlbum[];
+  artists?: SynoArtist[];
+  songs_offset?: number;
+  songs_total?: number;
   total?: number;
   offset?: number;
   lyrics?: string;
@@ -103,6 +128,134 @@ export function catalogNext(data: SynoData, requested: number, count: number, li
   if (typeof data.total === 'number' && Number.isFinite(data.total)) { return next < data.total ? next : -1; }
   return count === limit ? next : -1;
 }
+export interface CatalogRequest {
+  api: string;
+  version: number;
+  method: string;
+  params: Record<string, string>;
+  songs: boolean;
+}
+
+export function catalogRequest(page: CatalogPage, limit: number, sortBy: string, ascending: boolean): CatalogRequest {
+  const parent = page.parent;
+  const params: Record<string, string> = {};
+  params['library'] = 'all';
+  params['offset'] = String(page.offset);
+  params['limit'] = String(limit);
+  params['sort_direction'] = ascending ? 'ASC' : 'DESC';
+  if (parent === 'as:playlists') {
+    return { api: PLAYLIST_API, version: 2, method: 'list', params: params, songs: false };
+  }
+  if (parent === 'as:albums' || parent === 'as:artists') {
+    params['sort_by'] = parent === 'as:albums' && sortBy === 'AlbumArtist' ? 'display_artist' : 'name';
+    return { api: parent === 'as:albums' ? ALBUM_API : ARTIST_API, version: parent === 'as:albums' ? 3 : 4,
+      method: 'list', params: params, songs: false };
+  }
+  if (parent.startsWith('as:playlist:')) {
+    const id = decodeURIComponent(parent.slice('as:playlist:'.length));
+    if (id.length === 0) { throw new Error('Invalid playlist'); }
+    params['id'] = id;
+    params['additional'] = 'songs_song_tag,songs_song_audio';
+    params['sort_direction'] = 'ASC';
+    return { api: PLAYLIST_API, version: 2, method: 'getinfo', params: params, songs: true };
+  }
+  const album = parent.startsWith('as:album:');
+  const artist = parent.startsWith('as:artist:');
+  const songs = parent === 'as:songs' || album || artist;
+  if (album) {
+    const pair = parent.slice('as:album:'.length).split('|');
+    if (pair.length !== 2 || pair[0].length === 0) { throw new Error('Invalid album'); }
+    params['album'] = decodeURIComponent(pair[0]);
+    params['album_artist'] = decodeURIComponent(pair[1]);
+  } else if (artist) {
+    const name = decodeURIComponent(parent.slice('as:artist:'.length));
+    if (name.length === 0) { throw new Error('Invalid artist'); }
+    params['artist'] = name;
+  } else if (parent !== 'as:folders' && !songs) {
+    if (parent.startsWith('as:')) { throw new Error('Unknown catalog folder'); }
+    params['id'] = parent;
+  }
+  params['additional'] = 'song_tag,song_audio';
+  params['sort_by'] = songs && sortBy === 'AlbumArtist' ? 'artist' : 'title';
+  return { api: songs ? SONG_API : FOLDER_API, version: songs ? 3 : 2, method: 'list', params: params, songs: songs };
+}
+
+function catalogFolder(id: string, name: string, artist: string = ''): CatalogItem {
+  return { id: id, name: name, type: 'Folder', artistNames: artist, runTimeTicks: 0 };
+}
+
+export interface MappedCatalog {
+  items: CatalogItem[];
+  next: number;
+}
+
+export function mapCatalog(data: SynoData, request: CatalogRequest, page: CatalogPage, limit: number): MappedCatalog {
+  const out: CatalogItem[] = [];
+  const seen: Set<string> = new Set<string>();
+  let count: number = 0;
+  let bounds: SynoData = data;
+  if (request.api === PLAYLIST_API && !request.songs) {
+    const rows = data.playlists;
+    if (!Array.isArray(rows)) { throw new Error('DSM playlists response invalid'); }
+    count = rows.length;
+    for (const row of rows) {
+      if (row && typeof row.id === 'string' && row.id.length > 0) {
+        out.push(catalogFolder('as:playlist:' + encodeURIComponent(row.id), row.name || row.id));
+      }
+    }
+  } else if (request.api === ALBUM_API) {
+    const rows = data.albums;
+    if (!Array.isArray(rows)) { throw new Error('DSM albums response invalid'); }
+    count = rows.length;
+    for (const row of rows) {
+      if (row && typeof row.name === 'string' && row.name.length > 0) {
+        const artist = row.album_artist ?? '';
+        out.push(catalogFolder('as:album:' + encodeURIComponent(row.name) + '|' + encodeURIComponent(artist),
+          row.name, row.display_artist || artist));
+      }
+    }
+  } else if (request.api === ARTIST_API) {
+    const rows = data.artists;
+    if (!Array.isArray(rows)) { throw new Error('DSM artists response invalid'); }
+    count = rows.length;
+    for (const row of rows) {
+      if (row && typeof row.name === 'string' && row.name.length > 0) {
+        out.push(catalogFolder('as:artist:' + encodeURIComponent(row.name), row.name));
+      }
+    }
+  } else {
+    let rows: SynoItem[];
+    if (request.api === PLAYLIST_API && request.songs) {
+      const playlist = data.playlists?.find((entry: SynoPlaylist): boolean => entry?.id === request.params['id']) ??
+        (data.playlists?.length === 1 && !data.playlists[0].id ? data.playlists[0] : undefined);
+      const nested = playlist?.songs ?? playlist?.additional?.songs;
+      if (Array.isArray(nested)) {
+        rows = nested;
+        bounds = { offset: playlist?.songs_offset ?? data.songs_offset,
+          total: playlist?.songs_total ?? playlist?.song_count ?? data.songs_total };
+      } else {
+        rows = catalogRows(data, true);
+        bounds = { offset: data.songs_offset ?? data.offset, total: data.songs_total ?? data.total };
+      }
+    } else {
+      rows = catalogRows(data, request.songs);
+    }
+    count = rows.length;
+    for (const row of rows) {
+      const item = mapItem(row, request.songs);
+      if (item !== null) { out.push(item); }
+    }
+  }
+  const unique: CatalogItem[] = [];
+  for (const item of out) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      unique.push(item);
+    }
+  }
+  return { items: unique, next: catalogNext(bounds, page.offset, count, limit) };
+}
+
 export function pageTarget(id: string): CatalogPage {
   if (!id.startsWith('as:page:')) { return { parent: id, offset: 0 }; }
   const start: number = 'as:page:'.length;

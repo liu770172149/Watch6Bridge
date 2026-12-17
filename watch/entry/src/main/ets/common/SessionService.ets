@@ -91,9 +91,10 @@ export class SessionService {
     }
   }
 
-  static stop(): void {
+  static stop(): Promise<void> {
     SessionService.generation += 1;
     SessionService.chain = SessionService.chain.then((): Promise<void> => SessionService.cleanup());
+    return SessionService.chain;
   }
 
   /** Keep the media controls registered, but do not run an audio task while paused. */
