@@ -1,6 +1,6 @@
 # Watch6Bridge Music W1
 
-独立 WATCH 6 音乐播放器，当前接入 Jellyfin 与 Audio Station（目标 DSM 7.1.1-42962 / 7.0.3），Navidrome 尚未接入。保留独立包名 io.github.liu770172149.watch6bridge。FinTune 移植部分保留原许可 LICENSE-FinTune；未复制参考截图、备份扩展及原作者签名。
+独立 WATCH 6 音乐播放器，当前接入 Jellyfin 与 Audio Station（目标 DSM 7.1.1-42962 / 7.0.3），不计划接入其他音源。保留独立包名 io.github.liu770172149.watch6bridge。FinTune 移植部分保留原许可 LICENSE-FinTune；未复制参考截图、备份扩展及原作者签名。
 
 ## 本机构建
 

@@ -1,6 +1,6 @@
 # Watch6Bridge Music
 
-当前工作线：HUAWEI WATCH 6 独立音乐播放器。Jellyfin 优先，群晖 Audio Station（DSM 7.1.1-42962 / Audio Station 7.0.3）第二，Navidrome 最后。Android 伴侣与实时活动功能暂停，不需要手机通信。
+当前工作线：HUAWEI WATCH 6 独立音乐播放器。仅支持 Jellyfin 和群晖 Audio Station（DSM 7.1.1-42962 / Audio Station 7.0.3）；Navidrome / OpenSubsonic 接入计划已取消。Android 伴侣与实时活动功能暂停，不需要手机通信。
 
 - [音乐开发计划](doc/WATCH_MUSIC_PLAN.md)
 - [手表工程](watch/README.md)

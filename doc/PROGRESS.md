@@ -2,6 +2,8 @@
 
 ## 当前音乐工作线（2026-12-17）
 
+- 音源范围（2026-12-17）：取消 Navidrome / OpenSubsonic 的登录、曲库与播放计划，不再纳入开发或验收。继续维护 Jellyfin 和群晖 Audio Station 两个音源。
+
 - 范围调整（2026-12-17）：蓝牙借网/手机网络接力暂不纳入开发与验收；后续可能开通 eSIM 使用手表独立蜂窝网络。既有 `NetBinder.ets` 改动保留，真机网络验收以 Wi-Fi/局域网及后续 eSIM 路径为准，v0.3.4-dev 中“下一轮先在蓝牙借网下…”的待办不再执行。
 
 - v0.3.5-dev（对照基线 7debcc4）：暂停保留 AVSession 播控并停止后台音频任务；播放时限频保存书签，退出前台额外保存，冷启动恢复曲目与进度但不自动起播。Audio Station 顺序播放到页尾再读取下一页，保留上一曲；旧请求不能在切曲、暂停、退出后接管队列。HTTPS 登录可手动启用“记住登录”：按音源使用系统 Asset Store 保存会话而非密码、OTP；有网后向服务端验证，退出会关闭记住登录并清理，存储不可用则继续使用本次登录。Jellyfin 与 Audio Station 仍是唯一音源；不修改 FinTune/Android/main。手表端 Asset Store、熄屏耳机恢复及 DSM 会话寿命待真机验收。
@@ -37,7 +39,7 @@
 
 - dev/watch-music 从 dca9b8e 创建。W1 迁移 FinTune 音乐源码至 watch/，保留独立包名；增加 Jellyfin 音频流接口、HTTPS 地址约束、内存会话、网络注册与歌词 ticks 修正。
 - W1 提交 fbc0138：已从远端回读 3 个纯协议 .ets、测试 TS 与 Python 脚本，5 个文件的 Git blob SHA 与本地副本逐个一致；当前云端 Node 22.16.0 / TypeScript 5.8.3 实际运行通过 21 项断言（HTTPS 校验、Jellyfin 音频流参数与断点偏移、群晖 API 发现与路径/版本检查）。独立 GitHub Actions 协议测试 [49759480343](https://github.com/liu770172149/Watch6Bridge/actions/runs/49759480343) 已通过，Node 22.23.5 / TypeScript 5.8.3，日志 `Passed 21 protocol assertions`。尚无 HAP 编译/签名/真机证据。AVSession 停止/暂停生命周期、延迟重试及资源释放需进一步修复。
-- W2 已抽象音频流，曲库、认证、封面、歌词的统一层待实现。W3 已有 Audio Station 7.0.3 / DSM 7.1.1-42962 的 API 发现及版本校验基础；尚未连接真实 NAS。Navidrome 最后开发。
+- W2 已抽象音频流，曲库、认证、封面、歌词的统一层待实现。W3 已有 Audio Station 7.0.3 / DSM 7.1.1-42962 的 API 发现及版本校验基础；尚未连接真实 NAS。当时将 Navidrome 排在最后，现已取消。
 - [音乐计划](WATCH_MUSIC_PLAN.md)、[HAP 构建预研](WATCH_HAP_BUILD.md)。Android 暂停；以下历史记录保留。
 
 ---
