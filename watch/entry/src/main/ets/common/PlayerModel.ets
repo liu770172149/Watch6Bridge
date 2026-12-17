@@ -185,6 +185,7 @@ export class PlayerModel {
         this.finishResumeWithoutSeek(p, epoch);
         return;
       }
+      this.stopTicker();
       this.isPlaying = false;
       this.errored = true;
       SessionService.updateState(false);
@@ -294,6 +295,7 @@ export class PlayerModel {
           return;
         }
         this.isPlaying = true;
+        this.startTicker(p, epoch);
         this.startSession(epoch);
         if (this.errorMsg === '缓冲中，等待网络…') {
           this.errorMsg = '';
@@ -301,6 +303,7 @@ export class PlayerModel {
       } else if (state === 'paused') {
         this.recordPause(p);
       } else if (state === 'completed') {
+        this.stopTicker();
         this.isPlaying = false;
         this.positionMs = 0;
         this.lastGoodPos = 0;
@@ -339,7 +342,7 @@ export class PlayerModel {
 /** 系统每约 100ms 上报一次播放进度；按 500ms 阈值节流后再写入 @Observed 字段，
      * 避免 10Hz 的状态通知触发全 UI 重渲染（手表功耗敏感） */
     p.on('timeUpdate', (t: number): void => {
-      if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
+      if (this.avPlayer !== p || !this.intent.mayPlay(epoch) || !this.isPlaying || this.resuming) { return; }
       const pos: number = t >= 0 ? t + this.timeOffset : t;
       if (pos >= 0 && Math.abs(pos - this.positionMs) >= 500) {
         this.positionMs = pos;
@@ -355,29 +358,52 @@ export class PlayerModel {
     this.positionMs = resumeFrom > 0 ? resumeFrom : 0;
     this.durationMs = 0;
     this.isPlaying = false;
+    this.startTicker(p, epoch);
+    const ranged = source === 'audio_station' && req.url.includes('method=stream&');
+    const src: media.MediaSource = media.createMediaSourceWithUrl(req.url, ranged ? {} : req.headers);
+    if (ranged) {
+      this.loader = new AudioRangeLoader(req);
+      src.setMediaResourceLoaderDelegate(this.loader);
+    }
+    await p.setMediaSource(src);
+    if (!this.intent.current(epoch)) { return; }
+/** 挂接网络断开/恢复回调：断网暂停并提示，恢复后自动续播当前曲目 */
+    NetBinder.onLost = (): void => {
+      if (!this.intent.lost(epoch)) { return; }
+      this.netLostFlag = true;
+      this.stopTicker();
+      this.cancelRetry();
+      if (this.playerState === 'playing') { p.pause().catch((): void => {}); }
+      this.isPlaying = false;
+      SessionService.stop();
+      this.errorMsg = '网络断开，恢复后自动继续';
+    };
+    NetBinder.onAvailable = (): void => {
+      if (!this.intent.available(epoch)) { return; }
+      this.netLostFlag = false;
+      this.errorMsg = '';
+      if (this.queue.length > 0 && this.index >= 0) {
+        const pos: number = this.positionMs > 0 ? this.positionMs : this.lastGoodPos;
+        this.requestPlay(this.queue, this.index, pos, true);
+      }
+    };
+  }
+
+  // 暂停、断网等待、重试等待和播完后都不轮询。
+  private startTicker(p: media.AVPlayer, epoch: number): void {
+    if (this.ticker >= 0) { return; }
+    this.lastPos = -1;
+    this.stallCount = 0;
     this.ticker = setInterval(() => {
-      if (this.avPlayer !== p || !this.intent.current(epoch)) { return; }
-      const cur: media.AVPlayer | null = this.avPlayer;
-      if (cur !== null) {
-        const raw: number = cur.currentTime;
-        // StartTimeTicks 兜底起流后引擎时间轴从 0 计，加偏移还原真实进度
-        if (raw >= 0) { this.positionMs = raw + this.timeOffset; }
-      }
-      // currentTime 在卡顿/缓冲瞬间可能返回 -1，不能用作断点；记录已知的最大有效进度
-      if (!this.resuming && this.positionMs >= 0) {
-        this.lastGoodPos = this.positionMs;
-        if (this.isPlaying && Date.now() - this.lastCheckpointAt >= 15000) { this.persistNow(); }
-      }
-      // 卡顿看门狗：处于播放状态且进度有效、连续 4 秒没前进（约 2 次轮询），
-      // 说明流已停滞但错误事件还没上来——主动从最后有效位置断点重连，比干等 error 恢复快。
-      // 注意：positionMs 为 -1（无效）时不计为卡顿，避免误重连
-      if (this.intent.mayPlay(epoch) && this.resuming && Date.now() > this.resumeDeadline) {
+      if (this.avPlayer !== p || !this.intent.mayPlay(epoch)) { return; }
+      // 起播和 seek 使用原有超时；时钟暂不可读时用最后一次已发布进度判断卡顿。
+      if (this.resuming && Date.now() > this.resumeDeadline) {
         this.playAttemptAt = Date.now();
         this.finishResumeWithoutSeek(p, epoch);
         return;
       }
-      if (this.intent.mayPlay(epoch) && !this.isPlaying && !this.errored && !this.resuming &&
-        Date.now() - this.playAttemptAt > 45000 && this.playerState !== 'paused') {
+      if (!this.isPlaying && !this.errored && !this.resuming &&
+        Date.now() - this.playAttemptAt > 45000) {
         this.resuming = false;
         this.playAfterSeekDone = false;
         this.errorMsg = '准备或断点恢复超时，请重试';
@@ -387,7 +413,14 @@ export class PlayerModel {
         SessionService.stop();
         return;
       }
-      if (this.isPlaying && this.trackName.length > 0 && this.positionMs >= 0) {
+      if (this.isPlaying && this.trackName.length > 0) {
+        const raw: number = p.currentTime;
+        const pos: number = raw >= 0 ? raw + this.timeOffset : this.positionMs;
+        if (!this.resuming && pos >= 0) {
+          this.lastGoodPos = pos;
+          // 使用已发布的进度写书签，不让轮询额外触发界面刷新。
+          if (Date.now() - this.lastCheckpointAt >= 15000 && pos !== this.lastPos) { this.persistNow(); }
+        }
         // 断点续播 seek 进行中：进度冻结是预期行为，看门狗暂停计卡；
         // 超过恢复窗口（45 秒）仍未完成才放弃，让看门狗按连接已死处理
         if (this.resuming) {
@@ -395,7 +428,7 @@ export class PlayerModel {
             this.resuming = false;
             this.playAfterSeekDone = false;
           }
-        } else if (this.positionMs === this.lastPos) {
+        } else if (pos === this.lastPos) {
           this.stallCount += 1;
           // 分级响应：冻结 6 秒先提示缓冲中并继续等待（弱网带宽回升大多能自愈，
           // 重连反而要丢弃全部缓冲且断点越深恢复代价越大）；
@@ -426,36 +459,16 @@ export class PlayerModel {
             this.errorMsg = '';
           }
         }
-        this.lastPos = this.positionMs;
+        this.lastPos = pos;
       }
     }, 2000);
-    const ranged = source === 'audio_station' && req.url.includes('method=stream&');
-    const src: media.MediaSource = media.createMediaSourceWithUrl(req.url, ranged ? {} : req.headers);
-    if (ranged) {
-      this.loader = new AudioRangeLoader(req);
-      src.setMediaResourceLoaderDelegate(this.loader);
+  }
+
+  private stopTicker(): void {
+    if (this.ticker >= 0) {
+      clearInterval(this.ticker);
+      this.ticker = -1;
     }
-    await p.setMediaSource(src);
-    if (!this.intent.current(epoch)) { return; }
-/** 挂接网络断开/恢复回调：断网暂停并提示，恢复后自动续播当前曲目 */
-    NetBinder.onLost = (): void => {
-      if (!this.intent.lost(epoch)) { return; }
-      this.netLostFlag = true;
-      this.cancelRetry();
-      if (this.playerState === 'playing') { p.pause().catch((): void => {}); }
-      this.isPlaying = false;
-      SessionService.stop();
-      this.errorMsg = '网络断开，恢复后自动继续';
-    };
-    NetBinder.onAvailable = (): void => {
-      if (!this.intent.available(epoch)) { return; }
-      this.netLostFlag = false;
-      this.errorMsg = '';
-      if (this.queue.length > 0 && this.index >= 0) {
-        const pos: number = this.positionMs > 0 ? this.positionMs : this.lastGoodPos;
-        this.requestPlay(this.queue, this.index, pos, true);
-      }
-    };
   }
 
   private finishResumeWithoutSeek(p: media.AVPlayer, epoch: number): void {
@@ -741,7 +754,15 @@ export class PlayerModel {
     }
     if (!this.isPlaying && (this.playerState === 'paused' || this.playerState === 'prepared')) {
       const epoch: number = this.playerEpoch;
-      p.play().catch((): void => { if (this.avPlayer === p && this.intent.current(epoch)) { this.intent.pause(); this.errorMsg = '继续播放失败'; } });
+      this.playAttemptAt = Date.now();
+      this.startTicker(p, epoch);
+      p.play().catch((): void => {
+        if (this.avPlayer === p && this.intent.mayPlay(epoch) && !this.isPlaying) {
+          this.stopTicker();
+          this.intent.pause();
+          this.errorMsg = '继续播放失败';
+        }
+      });
     }
   }
 
@@ -771,6 +792,7 @@ export class PlayerModel {
   }
 
   private recordPause(p: media.AVPlayer): void {
+    this.stopTicker();
     this.isPlaying = false;
     const raw: number = p.currentTime;
     if (raw >= 0 && !this.resuming) {
@@ -848,10 +870,7 @@ export class PlayerModel {
   private async releasePlayer(): Promise<void> {
     this.loader?.dispose();
     this.loader = null;
-    if (this.ticker >= 0) {
-      clearInterval(this.ticker);
-      this.ticker = -1;
-    }
+    this.stopTicker();
     const p: media.AVPlayer | null = this.avPlayer;
     this.avPlayer = null;
     this.pausingPlayer = null;

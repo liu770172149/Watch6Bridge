@@ -21,3 +21,7 @@ DSM 官方 https://kb.synology.com/en-global/DG/DSM_Login_Web_API_Guide/2 。业
 
 
 v0.3.1-dev 代码审查及回归：见 [WATCH_CODE_REVIEW.md](WATCH_CODE_REVIEW.md)。不得将模拟断言作为真机验收。
+## 双音源稳定性与功耗验收（待真机）
+
+- 稳定性：分别用 Jellyfin 与 Audio Station，在相同 Wi-Fi 下测试熄屏耳机暂停/继续、长时间顺序播放、Audio Station 跨页、断网恢复与退出后的资源释放。确认恢复仍从原断点开始；真正起播超时后可手动重试。
+- 功耗对照：同一块表、相同网络、歌单、音质、音量和屏幕条件，对比优化前后各 60 分钟熄屏播放，再对比各 60 分钟暂停待机。重复测量并记录取整后的电量差；同时记录重连、卡顿及后台异常。模拟测试只证明停轮询等行为，不代表实际续航改善。

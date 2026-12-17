@@ -15,19 +15,22 @@ const timeline = load('PlaybackTimeline', 'RetryBudget, mediaSeekPosition, prefe
 const hilog = { warn() {}, info() {}, error() {} };
 const drain = () => new Promise(resolve => setImmediate(resolve));
 function setup(opts = {}) {
-  const calls = [], timeouts = [], players = [];
+  const calls = [], timeouts = [], players = [], intervals = new Map();
+  let nextInterval = 0, now = 0;
   const AppStorage = { get: key => ({
     accessToken: opts.token ?? 'fixture', serverUrl: 'https://music.example.test', audioCodec: 'mp3'
   })[key] };
+  const NetBinder = { bindBest: async url => calls.push(['best', url]), bindFallback: async url => calls.push(['fallback', url]) };
   const { PlayerModel } = load('PlayerModel', 'PlayerModel', {
     PlaybackIntent, ...timeline, boundedPosition: (v, d) => Math.min(v, d),
     isNextQueuePage: (from, to) => Number(to.split(':')[2]) > Number(from.split(':')[2]), hilog, AppStorage, CtxHolder: { ctx: null },
     SessionService: { updateState: state => calls.push(['state', state]), stop: () => calls.push(['stop']), suspend: () => calls.push(['suspend']) },
-    NetBinder: { bindBest: async url => calls.push(['best', url]), bindFallback: async url => calls.push(['fallback', url]) },
+    NetBinder, Date: { now: () => now },
     MusicClient: class { setToken() {} getItems(...args) { return opts.getItems(...args); } stream() { return { url: 'https://music.example.test/fixture', headers: {}, offsetMs: 0 }; } },
     activeSource: () => opts.source ?? 'jellyfin',
     setTimeout: cb => { timeouts.push(cb); return timeouts.length; }, clearTimeout() {},
-    setInterval: () => 1, clearInterval() {},
+    setInterval: cb => { intervals.set(++nextInterval, cb); return nextInterval; },
+    clearInterval: id => { intervals.delete(id); },
     media: {
       createMediaSourceWithUrl: () => ({}),
       createAVPlayer: async () => {
@@ -40,7 +43,8 @@ function setup(opts = {}) {
       }
     }
   });
-  return { model: new PlayerModel(), calls, timeouts, players };
+  const tick = () => { now += 2000; for (const cb of [...intervals.values()]) cb(); };
+  return { model: new PlayerModel(), calls, timeouts, players, intervals, tick, NetBinder };
 }
 const fixture = [{ id: 'fixture', name: 'Track', artist: '', url: '', durationMs: 20000 }];
 async function playing() {
@@ -261,5 +265,69 @@ async function playing() {
     await drain();
     assert.equal(model.currentId, '');
   }
-  console.log('Passed 15 playback, pagination and route scenarios with mocked HarmonyOS APIs');
+  // Progress callbacks update the UI; the watchdog samples the clock without publishing progress.
+  {
+    const { model, players, intervals, tick } = await playing();
+    const p = players[0];
+    assert.equal(intervals.size, 1);
+    p.currentTime = 6200;
+    p.handlers.timeUpdate(6000);
+    tick();
+    assert.equal(model.positionMs, 6000);
+    assert.equal(model.lastGoodPos, 6200);
+    model.pauseOnly();
+    await drain();
+    assert.equal(model.positionMs, 6200);
+    assert.equal(intervals.size, 0);
+    p.handlers.timeUpdate(7000);
+    assert.equal(model.positionMs, 6200);
+    model.resume();
+    assert.equal(intervals.size, 1);
+    p.handlers.stateChange('playing');
+    assert.equal(intervals.size, 1);
+    p.handlers.stateChange('completed');
+    assert.equal(intervals.size, 0);
+  }
+  // When offline no interval wakes the watch; recovery must create exactly one fresh watchdog.
+  {
+    const { model, players, intervals, NetBinder } = await playing();
+    NetBinder.onLost();
+    assert.equal(intervals.size, 0);
+    players[0].handlers.timeUpdate(10000);
+    assert.equal(model.positionMs, 0);
+    NetBinder.onAvailable();
+    await model.chain;
+    assert.equal(players.length, 2);
+    assert.equal(intervals.size, 1);
+    players[1].handlers.error({ code: 5411002, message: 'synthetic timeout' });
+    assert.equal(intervals.size, 0);
+    await model.stop();
+    assert.equal(intervals.size, 0);
+  }
+  // A resume whose play promise never produces playing must fail cleanly after the deadline.
+  {
+    const { model, players, intervals, tick } = await playing();
+    model.pauseOnly();
+    await drain();
+    players[0].play = () => new Promise(() => {});
+    model.resume();
+    for (let i = 0; i < 23; i++) tick();
+    assert.match(model.errorMsg, /超时/);
+    assert.equal(intervals.size, 0);
+  }
+  // A long but still recoverable stall must not rewrite the same periodic bookmark.
+  {
+    const { model, players, tick } = await playing();
+    let checkpoints = 0;
+    const persist = model.persistNow.bind(model);
+    model.persistNow = () => { checkpoints++; persist(); };
+    players[0].currentTime = 6000;
+    for (let i = 0; i < 9; i++) tick();
+    assert.equal(checkpoints, 0);
+    players[0].currentTime = 6600;
+    players[0].handlers.timeUpdate(6600);
+    tick();
+    assert.equal(checkpoints, 1);
+  }
+  console.log('Passed 19 playback, pagination and route scenarios with mocked HarmonyOS APIs');
 })().catch(error => { console.error(error); process.exitCode = 1; });
