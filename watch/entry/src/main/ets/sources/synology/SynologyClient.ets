@@ -210,7 +210,7 @@ export class SynologyClient {
     const result = mapCatalog(data, request, page, PAGE_SIZE);
     const out: MediaItem[] = [];
     for (const item of result.items) {
-      out.push({ id: item.id, name: item.name, type: item.type, artistNames: item.artistNames,
+      out.push({ id: item.id, occurrence: item.occurrence, name: item.name, type: item.type, artistNames: item.artistNames,
         runTimeTicks: item.runTimeTicks });
     }
     if (result.next >= 0) {

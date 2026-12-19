@@ -18,6 +18,7 @@ interface RawTrackState {
   name?: string;
   artist?: string;
   url?: string;
+  occurrence?: string;
   durationMs?: number;
 }
 
@@ -176,6 +177,7 @@ export struct LibraryBrowserView {
       for (const q of st.queue ?? []) {
         tracks.push({
           id: q.id ?? '',
+          occurrence: q.occurrence,
           name: q.name ?? '',
           artist: q.artist ?? '',
           url: q.url ?? '',

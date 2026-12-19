@@ -32,6 +32,7 @@ export interface SynoItem {
 }
 export interface CatalogItem {
   id: string;
+  occurrence?: string;
   name: string;
   type: string;
   artistNames: string;
@@ -194,6 +195,7 @@ export function mapCatalog(data: SynoData, request: CatalogRequest, page: Catalo
   const seen: Set<string> = new Set<string>();
   let count: number = 0;
   let bounds: SynoData = data;
+  const ordered: boolean = request.api === PLAYLIST_API && request.songs;
   if (request.api === PLAYLIST_API && !request.songs) {
     const rows = data.playlists;
     if (!Array.isArray(rows)) { throw new Error('DSM playlists response invalid'); }
@@ -241,11 +243,15 @@ export function mapCatalog(data: SynoData, request: CatalogRequest, page: Catalo
       rows = catalogRows(data, request.songs);
     }
     count = rows.length;
-    for (const row of rows) {
-      const item = mapItem(row, request.songs);
-      if (item !== null) { out.push(item); }
+    for (let i: number = 0; i < rows.length; i++) {
+      const item = mapItem(rows[i], request.songs);
+      if (item !== null) {
+        if (ordered) { item.occurrence = 'as:occ:' + (page.offset + i) + ':' + encodeURIComponent(request.params['id']); }
+        out.push(item);
+      }
     }
   }
+  if (ordered) { return { items: out, next: catalogNext(bounds, page.offset, count, limit) }; }
   const unique: CatalogItem[] = [];
   for (const item of out) {
     if (!seen.has(item.id)) {

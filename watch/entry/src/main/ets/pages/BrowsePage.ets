@@ -182,6 +182,11 @@ export struct BrowsePage {
 /** 层级定位：当前页面 id 链是播放路径的前缀时 ——
    * 中间层级：滚动到通往歌曲的下一级文件夹；歌曲所在文件夹：滚动到正在播放的那首歌本身 */
   private scrollToSaved(): void {
+    const occurrence: string = playerModel.currentOccurrence;
+    if (occurrence.length > 0) {
+      const index = this.entries.findIndex((row: MediaItem): boolean => row.occurrence === occurrence && row.id === playerModel.currentId);
+      if (index >= 0) { this.scrollToEntry(index); return; }
+    }
     if (this.savedPath.length === 0) {
       return;
     }
@@ -195,20 +200,25 @@ export struct BrowsePage {
     if (level < this.savedPath.length) {
       targetId = this.savedPath[level];
     } else if (level === this.savedPath.length) {
-      targetId = playerModel.currentId;
+      targetId = playerModel.currentOccurrence || playerModel.currentId;
     }
     if (targetId.length === 0) {
       return;
     }
     for (let j = 0; j < this.entries.length; j++) {
-      if (this.entries[j].id === targetId) {
-        const t: number = setTimeout(() => {
-          clearTimeout(t);
-          if (this.visible) { this.listScroller.scrollToIndex(j, true, ScrollAlign.CENTER); }
-        }, 300);
+      if ((this.entries[j].occurrence ?? this.entries[j].id) === targetId) {
+        this.scrollToEntry(j);
         return;
       }
     }
+  }
+
+  private scrollToEntry(index: number): void {
+    const epoch: number = this.loadEpoch;
+    const t: number = setTimeout(() => {
+      clearTimeout(t);
+      if (this.visible && epoch === this.loadEpoch) { this.listScroller.scrollToIndex(index, true, ScrollAlign.CENTER); }
+    }, 300);
   }
 
 /** 条目点击：歌曲=构建当前目录歌曲队列（持久化播放状态后播放）；文件夹=push 更深一层 browse 路由页 */
@@ -219,11 +229,12 @@ export struct BrowsePage {
       let tapIndex: number = 0;
       for (const e of this.entries) {
         if (e.type === 'Audio') {
-          if (e.id === item.id) {
+          if (e.id === item.id && e.occurrence === item.occurrence) {
             tapIndex = tracks.length;
           }
           tracks.push({
             id: e.id,
+            occurrence: e.occurrence,
             name: e.name,
             artist: e.artistNames,
             url: '',
@@ -256,7 +267,8 @@ export struct BrowsePage {
   @Builder
   private entryRow(item: MediaItem) {
     Row({ space: 6 }) {
-      if (this.player.currentId === item.id && item.id.length > 0) {
+      if (this.player.currentId === item.id && item.id.length > 0 &&
+        this.player.currentOccurrence === (item.occurrence ?? '')) {
         Image($r('app.media.note_icon'))
           .width(14)
           .height(14)
@@ -380,7 +392,7 @@ export struct BrowsePage {
               .backgroundColor(idx === this.centerIndex ? '#14FFFFFF' : Color.Transparent)
               .borderRadius(8)
             }
-          }, (item: MediaItem) => item.id)
+          }, (item: MediaItem) => item.occurrence ?? item.id)
         }
         .id('browseList')
         .focusable(true)

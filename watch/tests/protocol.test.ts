@@ -247,4 +247,33 @@ equal(discoveryUrl(base).includes(PLAYLIST_API), true);
 equal(discoveryUrl(base).includes(ALBUM_API), true);
 equal(discoveryUrl(base).includes(ARTIST_API), true);
 
+const repeatsPage = { parent: 'as:playlist:user%2Fmix', offset: 0 };
+const repeatsRequest = catalogRequest(repeatsPage, 100, 'SortName', true);
+const repeats = mapCatalog({ songs: [{ id: 'A' }, { id: 'B' }, { id: 'A' }], total: 3 },
+  repeatsRequest, repeatsPage, 100);
+equal(repeats.items.map(x => x.id).join(','), 'A,B,A');
+equal(repeats.items[0].occurrence, 'as:occ:0:user%2Fmix');
+equal(repeats.items[2].occurrence, 'as:occ:2:user%2Fmix');
+equal(catalogRequest(pageTarget(nextPageId(repeatsPage.parent, 100)), 100, 'SortName', true).params['id'], 'user/mix');
+const p100 = { parent: repeatsPage.parent, offset: 100 };
+const page101 = mapCatalog({ songs: [{ id: 'A' }, { id: 'B' }], offset: 100, total: 102 },
+  catalogRequest(p100, 100, 'SortName', true), p100, 100);
+equal(page101.items[0].occurrence, 'as:occ:100:user%2Fmix');
+equal(page101.items[0].id, 'A');
+const allSongs = pageTarget('as:songs');
+equal(mapCatalog({ songs: [{ id: 'A' }, { id: 'A' }] },
+  catalogRequest(allSongs, 100, 'SortName', true), allSongs, 100).items.length, 1);
+const storedRepeat = JSON.stringify({ path: [repeatsPage.parent], queue: repeats.items.map(x => ({
+  id: x.id, name: x.name, artist: '', durationMs: 10000, occurrence: x.occurrence,
+  url: 'https://example.invalid/stream?token=fixture'
+})), index: 2, positionMs: 1234 });
+const ownedRepeat = wrapQueue(base, 'user', storedRepeat);
+const restoredRepeat = JSON.parse(unwrapQueue(base, 'user', ownedRepeat));
+equal(restoredRepeat.queue[restoredRepeat.index].occurrence, 'as:occ:2:user%2Fmix');
+equal(restoredRepeat.positionMs, 1234);
+equal(restoredRepeat.queue[2].url, '');
+equal(unwrapQueue(base, 'different-user', ownedRepeat), '');
+restoredRepeat.queue[0].occurrence = 'https://example.invalid/?token=fixture';
+equal(JSON.parse(sanitizeQueue(JSON.stringify(restoredRepeat))).queue[0].occurrence, undefined);
+
 console.log('Passed ' + passed + ' protocol/lifecycle assertions');

@@ -49,6 +49,7 @@ export interface LibraryView {
 
 export interface MediaItem {
   id: string;
+  occurrence?: string;
   name: string;
   type: string;
   artistNames: string;

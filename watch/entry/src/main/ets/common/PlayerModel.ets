@@ -29,6 +29,7 @@ interface RawPlayPath {
 
 export interface TrackInfo {
   id: string;
+  occurrence?: string;
   name: string;
   artist: string;
   url: string;
@@ -43,6 +44,7 @@ export class PlayerModel {
   trackName: string = '';
   artistName: string = '';
   currentId: string = '';
+  currentOccurrence: string = '';
   isPlaying: boolean = false;
   errorMsg: string = '';
   positionMs: number = 0;
@@ -112,6 +114,7 @@ export class PlayerModel {
     this.queue = tracks;
     this.index = index;
     this.currentId = tracks[index].id;
+    this.currentOccurrence = tracks[index].occurrence ?? '';
     this.trackName = tracks[index].name;
     this.artistName = tracks[index].artist;
     this.durationMs = tracks[index].durationMs;
@@ -363,6 +366,7 @@ export class PlayerModel {
     this.trackName = t.name;
     this.artistName = t.artist;
     this.currentId = t.id;
+    this.currentOccurrence = t.occurrence ?? '';
     this.positionMs = resumeFrom > 0 ? resumeFrom : 0;
     this.durationMs = 0;
     this.isPlaying = false;
@@ -701,7 +705,7 @@ export class PlayerModel {
       client.setToken(token);
       let id: string = start.id;
       const seen: Set<string> = new Set<string>();
-      for (const t of this.queue) { seen.add(t.id); }
+      for (const t of this.queue) { seen.add(t.occurrence ?? t.id); }
       // Lazy-load only at the queue boundary; cap empty/folder-only scans per invocation.
       for (let attempt: number = 0; attempt < 4 && id.length > 0; attempt++) {
         const rows = await client.getItems('', id, start.sortKey, start.ascending);
@@ -709,9 +713,10 @@ export class PlayerModel {
         const tracks: TrackInfo[] = [];
         let marker: string = '';
         for (const row of rows) {
-          if (row.type === 'Audio' && !seen.has(row.id)) {
-            seen.add(row.id);
-            tracks.push({ id: row.id, name: row.name, artist: row.artistNames, url: '',
+          const key: string = row.occurrence ?? row.id;
+          if (row.type === 'Audio' && !seen.has(key)) {
+            seen.add(key);
+            tracks.push({ id: row.id, occurrence: row.occurrence, name: row.name, artist: row.artistNames, url: '',
               durationMs: Math.round(row.runTimeTicks / 10000) });
           } else if (row.type !== 'Audio' && isNextQueuePage(id, row.id)) {
             marker = row.id;
@@ -810,6 +815,7 @@ export class PlayerModel {
     this.trackName = t.name;
     this.artistName = t.artist;
     this.currentId = t.id;
+    this.currentOccurrence = t.occurrence ?? '';
     this.durationMs = t.durationMs;
     this.positionMs = boundedPosition(positionMs, t.durationMs);
     this.lastGoodPos = this.positionMs;
@@ -937,6 +943,7 @@ export class PlayerModel {
     this.trackName = '';
     this.artistName = '';
     this.currentId = '';
+    this.currentOccurrence = '';
     this.isPlaying = false;
     this.errorMsg = '';
     this.positionMs = 0;

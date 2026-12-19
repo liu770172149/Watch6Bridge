@@ -16,7 +16,7 @@ const timeline = load('PlaybackTimeline', 'RetryBudget, mediaSeekPosition, prefe
 const hilog = { warn() {}, info() {}, error() {} };
 const drain = () => new Promise(resolve => setImmediate(resolve));
 function setup(opts = {}) {
-  const calls = [], timeouts = [], players = [], intervals = new Map();
+  const calls = [], timeouts = [], players = [], streams = [], intervals = new Map();
   let nextInterval = 0, now = 0;
   const AppStorage = { get: key => ({
     accessToken: opts.token ?? 'fixture', serverUrl: 'https://music.example.test', audioCodec: 'mp3'
@@ -27,7 +27,7 @@ function setup(opts = {}) {
     isNextQueuePage: (from, to) => Number(to.split(':')[2]) > Number(from.split(':')[2]), hilog, AppStorage, CtxHolder: { ctx: opts.ctx ?? null }, AppConfig: opts.appConfig,
     SessionService: { updateState: state => calls.push(['state', state]), stop: () => calls.push(['stop']), suspend: () => calls.push(['suspend']) },
     NetBinder, Date: { now: () => now },
-    MusicClient: class { setToken() {} getItems(...args) { return opts.getItems(...args); } stream() { return { url: 'https://music.example.test/fixture', headers: {}, offsetMs: 0 }; } },
+    MusicClient: class { setToken() {} getItems(...args) { return opts.getItems(...args); } stream(options) { streams.push(options.trackId); return { url: 'https://music.example.test/fixture', headers: {}, offsetMs: 0 }; } },
     activeSource: () => opts.source ?? 'jellyfin',
     setTimeout: cb => { timeouts.push(cb); return timeouts.length; }, clearTimeout() {},
     setInterval: cb => { intervals.set(++nextInterval, cb); return nextInterval; },
@@ -45,7 +45,7 @@ function setup(opts = {}) {
     }
   });
   const tick = () => { now += 2000; for (const cb of [...intervals.values()]) cb(); };
-  return { model: new PlayerModel(), calls, timeouts, players, intervals, tick, NetBinder, advanceClock: n => { now += n; } };
+  return { model: new PlayerModel(), calls, timeouts, players, streams, intervals, tick, NetBinder, advanceClock: n => { now += n; } };
 }
 const fixture = [{ id: 'fixture', name: 'Track', artist: '', url: '', durationMs: 20000 }];
 async function playing() {
@@ -402,5 +402,57 @@ async function playing() {
     assert.match(model.errorMsg, /保存进度失败/);
     assert.equal(model.isPlaying, false);
   }
-  console.log('Passed 22 playback, pagination, sleep and route scenarios with mocked HarmonyOS APIs');
+  // Verify the actual BrowsePage handler selects the tapped occurrence, not the last matching song ID.
+  {
+    const src = readFileSync(join(__dirname, '../entry/src/main/ets/pages/BrowsePage.ets'), 'utf8');
+    const start = src.indexOf('  private openEntry(');
+    const end = src.indexOf('  @Builder', start);
+    assert.ok(start >= 0 && end > start);
+    const method = stripTypeScriptTypes('function ' + src.slice(start, end).trim().replace('private ', ''));
+    const captures = [];
+    const browse = new Function('AppStorage', 'activeSource', 'playerModel', method + '; return openEntry;')(
+      { get: () => 'fixture' }, () => 'audio_station', { playCatalog: (...args) => captures.push(args) });
+    const entries = [
+      { id: 'A', occurrence: 'as:occ:0:mix' },
+      { id: 'B', occurrence: 'as:occ:1:mix' },
+      { id: 'A', occurrence: 'as:occ:2:mix' }
+    ].map(row => ({ ...row, type: 'Audio', name: row.id, artistNames: '', runTimeTicks: 0 }));
+    for (const index of [0, 2]) {
+      browse.call({ visible: true, accessToken: 'fixture', entries, savePlayState() {} }, entries[index]);
+      const [queue, selected] = captures.at(-1);
+      assert.deepEqual(queue.map(t => t.id), ['A', 'B', 'A']);
+      assert.equal(selected, index);
+      assert.equal(queue[selected].occurrence, entries[index].occurrence);
+    }
+  }
+  // The 101st playlist item may have the same media ID as the 100th; it still plays next.
+  {
+    const tail = { ...fixture[0], id: 'A', occurrence: 'as:occ:99:mix' };
+    const row = { id: 'A', type: 'Audio', name: 'A', artistNames: '', runTimeTicks: 0,
+      occurrence: 'as:occ:100:mix' };
+    const { model, streams, players } = setup({ source: 'audio_station', getItems: async () => [row,
+      { ...row, id: 'B', occurrence: 'as:occ:101:mix' }] });
+    model.playCatalog([tail], 0, { id: 'as:page:100:as%3Aplaylist%3Amix', sortKey: 'SortName', ascending: true });
+    await model.chain;
+    players[0].handlers.stateChange('completed');
+    await drain(); await model.chain;
+    assert.deepEqual(streams, ['A', 'A']);
+    assert.equal(model.currentOccurrence, row.occurrence);
+    assert.equal(model.queue[0].occurrence, tail.occurrence);
+    assert.equal(model.queue[2].id, 'B');
+  }
+  // Cold restore retains the selected copy, while requesting playback by original song ID.
+  {
+    const queue = [0, 1, 2].map(i => ({ ...fixture[0], id: i === 1 ? 'B' : 'A', occurrence: 'as:occ:' + i + ':mix' }));
+    const { model, streams } = setup({ source: 'audio_station' });
+    model.restore(queue, 2, 1234);
+    assert.equal(model.currentOccurrence, 'as:occ:2:mix');
+    assert.equal(model.positionMs, 1234);
+    model.resume();
+    await model.chain;
+    assert.deepEqual(streams, ['A']);
+    assert.equal(model.currentOccurrence, 'as:occ:2:mix');
+    assert.equal(model.positionMs, 1234);
+  }
+  console.log('Passed 25 playback, pagination, sleep and route scenarios with mocked HarmonyOS APIs');
 })().catch(error => { console.error(error); process.exitCode = 1; });

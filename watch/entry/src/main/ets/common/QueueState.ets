@@ -3,6 +3,7 @@ import { QueuePageCursor } from './QueuePage';
 /** Persist metadata only, bound to a server and authenticated Jellyfin user. */
 interface StoredTrack {
   id: string;
+  occurrence?: string;
   name: string;
   artist: string;
   url?: string;
@@ -34,8 +35,13 @@ export function sanitizeQueue(raw: string): string {
       if (typeof t.id !== 'string' || t.id.length === 0 || typeof t.name !== 'string' || typeof t.artist !== 'string') {
         return '';
       }
-      tracks.push({ id: t.id, name: t.name, artist: t.artist, url: '',
-        durationMs: Number.isFinite(t.durationMs) && t.durationMs > 0 ? t.durationMs : 0 });
+      const track: StoredTrack = { id: t.id, name: t.name, artist: t.artist, url: '',
+        durationMs: Number.isFinite(t.durationMs) && t.durationMs > 0 ? t.durationMs : 0 };
+      if (typeof t.occurrence === 'string' && t.occurrence.length <= 1024 &&
+        /^as:occ:(?:0|[1-9][0-9]*):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$/.test(t.occurrence)) {
+        track.occurrence = t.occurrence;
+      }
+      tracks.push(track);
     }
     if (tracks.length === 0 || q.index < 0 || q.index >= tracks.length) { return ''; }
     const path: string[] = [];

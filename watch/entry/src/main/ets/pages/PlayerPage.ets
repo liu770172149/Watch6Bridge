@@ -328,7 +328,7 @@ struct PlayerPage {
               playerModel.requestPlay(this.player.queue, idx);
             })
           }
-        }, (t: TrackInfo) => t.id)
+        }, (t: TrackInfo) => t.occurrence ?? t.id)
       }
       .layoutWeight(1)
       .width('100%')
