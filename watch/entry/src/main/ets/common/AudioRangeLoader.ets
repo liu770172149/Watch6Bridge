@@ -10,9 +10,26 @@ class Handle {
   request: media.MediaSourceLoadingRequest;
   job: http.HttpRequest | null = null;
   generation: number = 0;
+  private waitTimer: number = -1;
+  private wake: (() => void) | null = null;
+
+  waitForSpace(): Promise<void> {
+    return new Promise<void>((resolve): void => {
+      this.wake = resolve;
+      this.waitTimer = setTimeout((): void => {
+        this.waitTimer = -1;
+        this.wake = null;
+        resolve();
+      }, 200);
+    });
+  }
   constructor(request: media.MediaSourceLoadingRequest) { this.request = request; }
   cancel(): void {
     this.generation++;
+    if (this.waitTimer >= 0) { clearTimeout(this.waitTimer); this.waitTimer = -1; }
+    const wake = this.wake;
+    this.wake = null;
+    if (wake !== null) { wake(); }
     const job = this.job;
     this.job = null;
     if (job !== null) { job.destroy(); }
@@ -28,6 +45,18 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
   private size: number = -1;
   private reported: boolean = false;
   failure: string = '';
+  private bytes: number = 0;
+  private requestCount: number = 0;
+  private blocked: number = 0;
+  private lastResult: number = 0;
+  private phase: string = 'idle';
+  private lastActivity: number = Date.now();
+
+  diagnostic(): string {
+    return 'phase=' + this.phase + ' bytes=' + this.bytes + ' requests=' + this.requestCount +
+      ' blocked=' + this.blocked + ' result=' + this.lastResult +
+      ' idleMs=' + (Date.now() - this.lastActivity);
+  }
 
   constructor(source: StreamRequest) { this.source = source; }
 
@@ -53,6 +82,9 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
   read: media.SourceReadCallback = (id: number, offset: number, length: number): void => {
     const h = this.handles.get(id);
     if (!h) { return; }
+    hilog.info(0x0001, 'Watch6Bridge', 'range read id=%{public}d offset=%{public}d length=%{public}d', id, offset, length);
+    this.phase = 'read';
+    this.lastActivity = Date.now();
     h.cancel();
     const gen = h.generation;
     this.pump(h, id, gen, offset, length).catch((e: BusinessError): void => {
@@ -75,6 +107,9 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
       headers['Accept-Encoding'] = 'identity';
       const job = http.createHttp();
       h.job = job;
+      this.requestCount++;
+      this.phase = 'http';
+      this.lastActivity = Date.now();
       let response: http.HttpResponse;
       try {
         response = await job.request(this.source.url, {
@@ -110,20 +145,39 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
         meta['Content-Range'] = 'bytes ' + pos + '-' + last + '/' + this.size;
         h.request.respondHeader(id, meta);
       }
+      this.phase = 'deliver';
+      this.lastActivity = Date.now();
       let sent = 0;
       while (sent < data.byteLength) {
         if (h.generation !== gen) { return; }
         const count = h.request.respondData(id, pos, sent === 0 ? data : data.slice(sent));
-        if (count === -2 || count === -3) { return; }
+        this.lastResult = count;
+        this.lastActivity = Date.now();
+        if (count === -2) { this.phase = 'unneeded'; return; }
+        if (count === -3) {
+          this.blocked++;
+          this.phase = 'full';
+          if (this.blocked === 1) {
+            hilog.info(0x0001, 'Watch6Bridge', 'range waiting for buffer');
+          }
+          await h.waitForSpace();
+          continue;
+        }
         if (count <= 0 || count > data.byteLength - sent) { throw new Error('Media buffer rejected'); }
         if (!this.reported) {
           hilog.info(0x0001, 'Watch6Bridge', 'range first bytes accepted');
           this.reported = true;
         }
+        this.bytes += count;
         sent += count;
         pos += count;
       }
     }
-    if (h.generation === gen) { h.request.finishLoading(id, media.LoadingRequestError.LOADING_ERROR_SUCCESS); }
+    if (h.generation === gen) {
+      this.phase = 'eof';
+      this.lastActivity = Date.now();
+      hilog.info(0x0001, 'Watch6Bridge', 'range finished id=%{public}d offset=%{public}d size=%{public}d', id, pos, this.size);
+      h.request.finishLoading(id, media.LoadingRequestError.LOADING_ERROR_SUCCESS);
+    }
   }
 }

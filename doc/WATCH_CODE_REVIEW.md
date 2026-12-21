@@ -145,3 +145,13 @@
 - [HAP Artifact 16987897508](https://github.com/liu770172149/Watch6Bridge/actions/runs/49775781665/artifacts/16987897508)：已下载并校验 ZIP SHA-256 与 Actions digest 一致，HAP CRC 校验通过，内含 ets/modules.abc、版本 0.3.1-dev / versionCode 4、bundle io.github.liu770172149.watch6bridge；HAP 633223 字节，SHA-256 `fc58668a0f6715ed97100f345949088ad8fe517a29d229683780812ff3bac202`，与包内清单一致。未签名、未安装真机。
 - 构建依赖 pnpm@10.28.2 处于 [CVE-2026-55698](https://github.com/advisories/GHSA-w466-c33r-3gjp) 公告受影响范围；该公告修复版本为 10.34.2/11.5.3。CI audit 只报告 1 high，未给具体公告 ID，不断言是此 CVE；保留构建供应链风险，优先在隔离环境验证官方兼容更新，不运行不可信仓库/锁文件，不强制 audit fix。
 - 仍待 DSM 7.1.1-42962 / Audio Station 7.0.3 和 WATCH 6 真机验收，包括 OTP、封面/歌词、流、重定向与 SID 日志、耳机播控、网络切换、系统权限、长时间内存/功耗。未开发 Navidrome。
+
+
+## 2026-12-21 本机缓冲复查
+
+基线 489fc2667abee89287e47707244bdd5d18052096，修改范围为 AudioRangeLoader、PlayerModel 诊断、版本和对应模拟回归。
+
+- P1（已修复，继续真机复测）AudioRangeLoader 的 respondData 满缓冲分支提前终止 pump，诊断可见后续 read 停止。改为保留至多一个 BLOCK 的当前数据，等待可用空间，并由 read/close/dispose 取消。
+- 检查取消后的代际门禁、HTTP finally 销毁、等待定时器清理，以及诊断文本不含地址、曲目或会话。TLS、同地址约束及无重定向约束沿用。
+- P2（待量测）满缓冲时每 200ms 唤醒，等待期功耗待设备对照。SDK 文档描述 -3 后等待下一次读取，当前为实际设备未再回调时的兼容处理，需持续观察。
+- 204 项协议断言、音频分段模拟通过，完整 HAP 编译签名通过。有限真机进度观察通过，不能替代整曲、切歌、暂停、熄屏和不同格式的验收。本次提交包含源码、诊断和回归用例。

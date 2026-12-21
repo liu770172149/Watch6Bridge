@@ -442,6 +442,10 @@ export class PlayerModel {
           }
         } else if (pos === this.lastPos) {
           this.stallCount += 1;
+          if (this.stallCount === 3 || this.stallCount === 20) {
+            hilog.info(0x0001, TAG, 'stall pos=%{public}d raw=%{public}d event=%{public}d state=%{public}s loader=%{public}s',
+              pos, p.currentTime, this.positionMs, this.playerState, this.loader?.diagnostic() ?? 'native');
+          }
           // 分级响应：冻结 6 秒先提示缓冲中并继续等待（弱网带宽回升大多能自愈，
           // 重连反而要丢弃全部缓冲且断点越深恢复代价越大）；
           // 冻结超过 40 秒才判定连接已死，走重连断点续播
