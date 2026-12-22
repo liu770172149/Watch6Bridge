@@ -1,6 +1,6 @@
 # WATCH 6 腕上控制台 V1 细化实施计划
 
-> 日期：2026-12-22。状态：细化设计待执行；配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本文件覆盖 M0–M3 的工程落地方案，当前未实现代码、未在本地编译。
+> 日期：2026-12-22。状态：M0 已实现并通过 GitHub Actions；M1–M3 未开展。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
 
 
 > **2026-12-22 M0 安全补充（覆盖下文冲突细节）**：Lucky 与飞牛位于同一局域网但不同系统，生产路径为 Lucky → fnOS 指定私网 IP 的 HTTPS 上游，验证证书并限制源 IP，同时通过主机防火墙禁止其他主机直接访问。loopback 明文仅用于本地调试。单设备配对码同一时间仅一个有效，错误尝试计数持久化，5 次失败锁定；设备 Token 默认 90 天有效，可撤销、轮换，重配分配新的服务端 deviceId 并吊销旧 Token。设备显式授权 item ID + 实际能力指纹，修改目标/风险后须由本机管理员重新授权，显示名称改变不要求重新配对。配对码发放和设备授权只经 0600 本机 Unix Socket。服务端以 Token 查到的设备 ID 为准，不信任请求中的 ID。HA 状态前置校验、配置/revision 和吊销、动作发送在有界串行调度下核对；同目标 pending 时拒绝其他请求，已收到旧请求仅查询其结果。后台确认有独立 6s 总预算，不继承客户端取消；客户端超时/重启仅查询原操作 ID，不自动重发。SQLite 使用 WAL、每连接 PRAGMA foreign_keys / busy_timeout / synchronous FULL，并限制单连接/单实例；写入失败不得下发，结果落盘失败保留阻塞/未决记录，重启变 unknown，不盲目重复。V1 不提供真实高风险、Docker、任意脚本操作。M0 provider 为显式 unavailable；真实 HA、Linux 指标及 WOL 留 M1。本地仅编辑和审查源码，不执行编译或自动化测试；GitHub CI 负责。实际 fnOS/Lucky 未部署。
@@ -128,11 +128,13 @@ stateDiagram-v2
     ```
   - 强校验规则：
     - 全局上限：最多 16 个 group、总计最多 64 个 item；`id` 匹配 `^[a-z0-9][a-z0-9_-]{0,47}$` 且全局唯一；`title` ≤ 24 rune。
-    - 风险与类型强绑定：`ha_state`/`metric_readonly` 必须为 `readonly`；`wol` 必须为 `medium`；`ha_scene` 仅允许 `low` 或 `medium`（默认推荐 `medium`）；`ha_switch` 仅允许 `low` 或 `medium`；任何 `high` 或未知 `type` 直接拒绝加载。
+    - 风险与类型强绑定：`ha_state`/`metric_readonly` 必须为 `readonly`；`wol` 必须为 `medium`；`ha_scene` 强制 `medium`；`ha_switch` 仅允许 `low` 或 `medium`；任何 `high` 或未知 `type` 直接拒绝加载。
     - `ha_switch` 仅允许 `light.` 或 `switch.` 前缀；`ha_scene` 仅允许 `scene.` 前缀；`ha_state` 仅允许 `sensor.`、`binary_sensor.`、`light.`、`switch.` 前缀。
     - 计算规范化配置内容 SHA-256 哈希（`config_hash`），仅当校验通过且哈希变化时递增 SQLite 中的 `revision`。
 
 #### SQLite 数据模型 (`watchhomeass/gateway/internal/store/`)
+
+以下 SQL 为原细化示意；实际 M0 迁移、单活配对码、设备授权/到期与服务端 ID 以 [源文件](gateway/internal/store/store.go) 为准。
 - 启用 `PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`；库文件权限 `0600`，目录 `0700`。
 - 版本化事务迁移表结构：
   ```sql
@@ -302,7 +304,7 @@ stateDiagram-v2
 - [ ] **Lucky 公网 HTTPS 边界**：验证真实域名（含自定义端口，如适用）有效证书访问；HTTP、失效证书、跨域重定向失败；公网无法访问非 `/watch/v1/` 路径与管理通道。
 - [ ] **WATCH 6 配对与凭据隔离**：首次配对、无效/过期/锁定码失败、退出/管理员撤销、重启免登录、切换域名不串凭据。
 - [ ] **HA 真实控制与隔离**：真实灯开/关核对状态、场景触发、温湿度与 NAS 指标显示；HA 断连仅相关项 `unavailable`。
-- [ ] **WOL 固定目标**：长按 800ms 唤醒并显示“请求已发送”；`probe_addr` 在线/离线只读探测准确。
+- [ ] **WOL 固定目标**：长按 800ms 唤醒并显示“请求已发送”；`probe_addr` 可达/未知只读探测准确（不把端口不可达认定为关机）。
 - [ ] **并发与故障幂等**：并发重发、响应丢失、网关重启、`revision` 冲突均不产生盲目重复执行。
 - [ ] **圆屏与低功耗**：表冠仅滚动不误触；长按滑出/松手/熄屏取消；30s 陈旧态禁止直发；前后台切换无遗留请求或定时器。
 - [ ] **多网络实测**：家用 Wi-Fi 与外部网络通过同一公网 HTTPS 域名使用；eSIM 开通后关闭 Wi-Fi 单独验收并记录延迟/失败率/空闲功耗（未开通则标注未验收）。
@@ -316,3 +318,11 @@ stateDiagram-v2
 2. **Stage M1**：补齐 HA / Linux Sysinfo / WOL（含 TCP 探测）Providers，落地 `watchhomeass/fnos/` 原生 FPK 封装、静态校验脚本与 CI `fnpack` 集成。
 3. **Stage M2**：落地 `watchhomeass/watch/` API 26 工程、`watchhomeass/tests/` 便携协议测试与 `watchhomeass-hap.yml`。
 4. **Stage M3**：结合真实 fnOS + Lucky + HA + WATCH 6 环境逐项完成实机验收与归档。
+
+
+## 7. M0 实施记录（2026-12-22）
+
+- 源码提交 [f30fa70](https://github.com/liu770172149/Watch6Bridge/commit/f30fa70f7ec0c5c79cb2324f5f9853e0be8b423a)，仅增改 watchhomeass 和其独立网关 CI；Go 1.26.12、依赖版本和 go.sum 已锁定；远端逐文件回读一致。
+- GitHub Actions [50999540383](https://github.com/liu770172149/Watch6Bridge/actions/runs/50999540383) 通过 go mod verify、格式检查、go vet、go test -race 和 CGO_ENABLED=0 linux/amd64 编译。11 个顶层测试、11 个子测试通过（配置安全、授权、5 次失败锁定、过期/轮换、重复/冲突、后台核对、重启未知与模拟 SQLite 满盘等）。构建程序在 CI 执行 config-check 成功。
+- [M0 Linux amd64 调试二进制](https://github.com/liu770172149/Watch6Bridge/actions/runs/50999540383/artifacts/17522665211) 已下载校验 ZIP 摘要、CRC、ELF 架构和包内 SHA256SUMS；二进制 SHA-256 `b3da96a4d159d422f49a83afa3515fb4d3170b379338a56a40f4d09ed4f8c4c7`。产物不是 FPK，也不是 HAP；真实 provider 显式 unavailable，不可用于控制实机。
+- 尚未验证目标 fnOS 安装/生命周期、Lucky 上游 TLS 信任链、真实 HA/WOL/系统指标、WATCH 6。Lucky 后端应使用证书名称匹配飞牛内网地址对应的 DNS 名称，不能关闭证书校验；无验证支持则停止公网开放，待安全通道确认。下一阶段 M1 补齐 provider 和原生 FPK（不改音乐工程）。
