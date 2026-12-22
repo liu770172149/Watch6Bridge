@@ -1,0 +1,8 @@
+data/
+config.yaml
+ha-token
+*.sqlite*
+*.db*
+*.pem
+*.key
+*.crt

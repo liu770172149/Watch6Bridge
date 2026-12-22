@@ -1,0 +1,43 @@
+# M0 local development only; production binds fnOS's specific LAN IP,
+# requires backend TLS and Lucky's exact IP allowlist (see plan).
+schema_version: 1
+server:
+  listen: "127.0.0.1:8765"
+  tls_cert: ""
+  tls_key: ""
+  trusted_proxies: ["127.0.0.1/32"]
+  pair_code_ttl_sec: 120
+  token_ttl_sec: 7776000
+  idempotency_ttl_sec: 86400
+  stale_after_sec: 30
+  dashboard_timeout_ms: 3000
+  item_timeout_ms: 1500
+ha:
+  base_url: "https://ha.example.invalid"
+  token_file: "ha-token"
+groups:
+  - id: home
+    title: 常用家居
+    items:
+      - id: study_light
+        title: 书房灯
+        type: ha_switch
+        entity_id: light.study
+        risk: low
+        icon: light
+  - id: nas
+    title: 飞牛与主机
+    items:
+      - id: cpu
+        type: metric_readonly
+        provider: cpu_percent
+        title: CPU
+        risk: readonly
+        icon: cpu
+      - id: wake_pc
+        type: wol
+        mac: "AA:BB:CC:DD:EE:FF"
+        broadcast: "192.168.1.255"
+        risk: medium
+        title: 唤醒电脑
+        icon: power

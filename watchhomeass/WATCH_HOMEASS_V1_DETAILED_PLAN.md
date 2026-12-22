@@ -2,14 +2,17 @@
 
 > 日期：2026-12-22。状态：细化设计待执行；配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本文件覆盖 M0–M3 的工程落地方案，当前未实现代码、未在本地编译。
 
+
+> **2026-12-22 M0 安全补充（覆盖下文冲突细节）**：Lucky 与飞牛位于同一局域网但不同系统，生产路径为 Lucky → fnOS 指定私网 IP 的 HTTPS 上游，验证证书并限制源 IP，同时通过主机防火墙禁止其他主机直接访问。loopback 明文仅用于本地调试。单设备配对码同一时间仅一个有效，错误尝试计数持久化，5 次失败锁定；设备 Token 默认 90 天有效，可撤销、轮换，重配分配新的服务端 deviceId 并吊销旧 Token。设备显式授权 item ID + 实际能力指纹，修改目标/风险后须由本机管理员重新授权，显示名称改变不要求重新配对。配对码发放和设备授权只经 0600 本机 Unix Socket。服务端以 Token 查到的设备 ID 为准，不信任请求中的 ID。HA 状态前置校验、配置/revision 和吊销、动作发送在有界串行调度下核对；同目标 pending 时拒绝其他请求，已收到旧请求仅查询其结果。后台确认有独立 6s 总预算，不继承客户端取消；客户端超时/重启仅查询原操作 ID，不自动重发。SQLite 使用 WAL、每连接 PRAGMA foreign_keys / busy_timeout / synchronous FULL，并限制单连接/单实例；写入失败不得下发，结果落盘失败保留阻塞/未决记录，重启变 unknown，不盲目重复。V1 不提供真实高风险、Docker、任意脚本操作。M0 provider 为显式 unavailable；真实 HA、Linux 指标及 WOL 留 M1。本地仅编辑和审查源码，不执行编译或自动化测试；GitHub CI 负责。实际 fnOS/Lucky 未部署。
+
 ## 1. 目标与已锁定决策
 
 以 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md) 为唯一执行基线，本计划将 V1 的四个阶段（**M0 协议与网关底座 → M1 fnOS 原生 FPK 与 HA/Sysinfo/WOL → M2 手表端 API 26 主流程 → M3 实机验收**）细化为可直接落地的工程蓝图。
 
 | 决策项 | 已确认方案 |
 |---|---|
-| 目标架构与拓扑 | 飞牛 fnOS 为 `x86_64`（`linux/amd64`），反代与 HA 同局域网；优先构建 `linux/amd64` FPK |
-| 反向代理边界 | 由用户现有 **Lucky** 负责公网 HTTPS 与证书；网关不接管反代，默认监听 `127.0.0.1:8765` 并支持 `trusted_proxies` 解析客户端 IP 限流 |
+| 目标架构与拓扑 | 飞牛 fnOS 为 `x86_64`（`linux/amd64`），Lucky 与 fnOS 在同一局域网不同主机；HA 在局域网中；优先构建 `linux/amd64` FPK |
+| 反向代理边界 | 由用户现有 **Lucky** 负责公网 HTTPS 与证书；网关不接管反代，默认监听 `127.0.0.1:8765` 仅限本机调试；实际跨主机部署须绑定飞牛具体私网 IP、启用后端 TLS，`trusted_proxies` 仅允许 Lucky 单一 IP，并用主机防火墙限制来源 |
 | 数据库驱动 | 纯 Go `modernc.org/sqlite`（零 CGO、WAL 模式、事务版本迁移），避免 fnOS glibc 差异 |
 | 本机管理与热重载 | 单二进制 `watch-gateway`（`serve` + `admin` 子命令）+ `$TRIM_PKGVAR/admin.sock`（`0600`）；热重载先全量校验，失败保留旧配置，成功原子切换并自动递增 `revision` |
 | WOL 在线探测 | 可选固定 `ip:port` 纯 TCP 探测（500ms 超时），零特权需求；未配置 `probe_addr` 时仅发魔术包 |
@@ -26,7 +29,7 @@
 
 ### Lucky 反向代理最小暴露清单（实施 M3 前由用户在 Lucky 中配置）
 1. 仅放行 `/watch/v1/` 前缀下的白名单方法与路径（`GET /watch/v1/health`、`POST|DELETE /watch/v1/pair`、`GET /watch/v1/dashboard`、`POST /watch/v1/actions/*`、`GET /watch/v1/operations/*`），其余路径一律返回 `404` 或 `403`。
-2. 禁止反代暴露 fnOS 管理端口、HA 管理接口、或未授权静态路径；转发时透传 `X-Forwarded-For` 并确保后端仅指向 `http://127.0.0.1:8765`（同机）。
+2. 禁止反代暴露 fnOS 管理端口、HA 管理接口、或未授权静态路径；转发时透传 `X-Forwarded-For` 并覆盖不可信转发头，并将后端指向 `https://<fnOS私网主机名>:8765`（Lucky 与 fnOS 不同主机，必须验证上游证书）。若 Lucky 当前版本无法验证上游证书，暂不开放公网，先使用受认证的安全内部通道。
 3. 使用可信 CA 签发证书（如 Let's Encrypt / ZeroSSL），不要启用自签名证书。
 
 ### 仓库隔离与提交纪律
@@ -43,7 +46,7 @@
 ```mermaid
 flowchart LR
   W["WATCH 6 (API 26 ArkTS)"] -->|"HTTPS https://host[:port]/watch/v1/*"| L["Lucky 反向代理 (TLS / 路径限制 / XFF)"]
-  L -->|"127.0.0.1:8765"| G["fnOS 原生 watch-gateway (Go)"]
+  L -->|"内网 HTTPS + 仅 Lucky IP"| G["fnOS 原生 watch-gateway (Go)"]
   G -->|"REST Bearer (专用低权限账号)"| HA["Home Assistant"]
   G -->|"/proc + statfs (只读)"| SYS["fnOS 系统指标"]
   G -->|"UDP:9 魔术包 / 可选 TCP:500ms"| LAN["固定 WOL 目标主机"]
@@ -72,7 +75,7 @@ stateDiagram-v2
 
 #### 模块与文件清单
 - `watchhomeass/gateway/go.mod` & `go.sum`
-  - Module: `watchhomeass/gateway`（Go `1.23+`）。
+  - Module: `watchhomeass/gateway`（Go `1.26.12`（CI 固定补丁版本，开发时检查安全更新））。
   - 锁定依赖：`modernc.org/sqlite`、`gopkg.in/yaml.v3`、`github.com/google/uuid`（其余优先标准库 `net/http`、`crypto/rand`、`crypto/sha256`、`log/slog`）。
 - `watchhomeass/gateway/cmd/watch-gateway/main.go`
   - 单二进制入口，支持两个顶层子命令：
@@ -225,7 +228,7 @@ stateDiagram-v2
     - `gateway_status`：网关运行时间、已授权设备数与当前 `revision`。
 - `wol/wol.go`：
   - 发送 102 字节 UDP 魔术包（`6×0xFF + 16×MAC`）至固定 `broadcast:9`。
-  - 若配置 `probe_addr`（校验为固定 `IPv4:port`），发起 500ms `net.DialTimeout("tcp", ...)` 返回 `online`/`offline`；未配置则仅支持发包不报在线态。
+  - 若配置 `probe_addr`（校验为固定 `IPv4:port`），发起 500ms `net.DialTimeout("tcp", ...)` 返回 `reachable`/`unknown`（端口不通不能断言关机）；未配置则仅支持发包不报在线态。
 
 #### fnOS 原生 FPK 封装 (`watchhomeass/fnos/`)
 - `manifest`：`appname = Watch6Gateway`、`version = 0.1.0-dev`、`platform = x86`、第三方原生应用、无 Docker 依赖。
