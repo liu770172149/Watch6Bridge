@@ -29,9 +29,8 @@ type HAClient struct {
 }
 
 func NewHAClient(c config.HA, dir string) (*HAClient, error) {
-	u, e := url.Parse(c.BaseURL)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return nil, errors.New("invalid HA HTTPS origin")
+	if e := config.ValidateHAOrigin(c.BaseURL); e != nil {
+		return nil, e
 	}
 	if c.TokenFile == "" || filepath.Base(c.TokenFile) != c.TokenFile || c.TokenFile == "." || c.TokenFile == ".." {
 		return nil, errors.New("invalid token filename")
@@ -193,7 +192,7 @@ func (h *HAClient) Execute(ctx context.Context, it config.Item, desired string) 
 	return nil
 }
 
-// Probe verifies the configured token and HTTPS origin without changing HA.
+// Probe verifies the configured token and fixed HTTP(S) origin without changing HA.
 func (h *HAClient) Probe(ctx context.Context) error {
 	r, e := h.request(ctx, "GET", "/api/", nil)
 	if e != nil {

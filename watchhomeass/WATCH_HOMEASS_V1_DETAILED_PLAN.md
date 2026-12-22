@@ -3,6 +3,8 @@
 > 日期：2026-12-22。状态：M0 已通过 GitHub Actions；M1 已实现并通过 GitHub Actions 原生 FPK 构建与 Linux 模拟生命周期，fnOS/HA/WATCH 6 实机验收待确认；M2–M3 未开展。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
 
 
+> **2026-12-22 最新网络修订（优先于历史 TLS 规定）**：用户明确选择 Lucky → fnOS 与 fnOS → HA 均使用内网 HTTP；WATCH 6 → Lucky 仍强制公网 HTTPS。监听与 HA HTTP 地址限明确私网 IP，直接连接来源限 Lucky 精确 IP，HTTP 回源要求单一可信 X-Forwarded-Proto=https 及有效 X-Forwarded-For。内网 HTTP 携带未加密凭据，端口 8765 不直接公开；可选后端 TLS 保留。网关本地管理员 UI 不公开到 Lucky。
+
 > **2026-12-22 M0 安全补充（覆盖下文冲突细节）**：Lucky 与飞牛位于同一局域网但不同系统，生产路径为 Lucky → fnOS 指定私网 IP 的 HTTPS 上游，验证证书并限制源 IP，同时通过主机防火墙禁止其他主机直接访问。loopback 明文仅用于本地调试。单设备配对码同一时间仅一个有效，错误尝试计数持久化，5 次失败锁定；设备 Token 默认 90 天有效，可撤销、轮换，重配分配新的服务端 deviceId 并吊销旧 Token。设备显式授权 item ID + 实际能力指纹，修改目标/风险后须由本机管理员重新授权，显示名称改变不要求重新配对。配对码发放和设备授权只经 0600 本机 Unix Socket。服务端以 Token 查到的设备 ID 为准，不信任请求中的 ID。HA 状态前置校验、配置/revision 和吊销、动作发送在有界串行调度下核对；同目标 pending 时拒绝其他请求，已收到旧请求仅查询其结果。后台确认有独立 6s 总预算，不继承客户端取消；客户端超时/重启仅查询原操作 ID，不自动重发。SQLite 使用 WAL、每连接 PRAGMA foreign_keys / busy_timeout / synchronous FULL，并限制单连接/单实例；写入失败不得下发，结果落盘失败保留阻塞/未决记录，重启变 unknown，不盲目重复。V1 不提供真实高风险、Docker、任意脚本操作。M0 provider 为显式 unavailable；真实 HA、Linux 指标及 WOL 留 M1。本地仅编辑和审查源码，不执行编译或自动化测试；GitHub CI 负责。实际 fnOS/Lucky 未部署。
 
 ## 1. 目标与已锁定决策
@@ -12,7 +14,7 @@
 | 决策项 | 已确认方案 |
 |---|---|
 | 目标架构与拓扑 | 飞牛 fnOS 为 `x86_64`（`linux/amd64`），Lucky 与 fnOS 在同一局域网不同主机；HA 在局域网中；优先构建 `linux/amd64` FPK |
-| 反向代理边界 | 由用户现有 **Lucky** 负责公网 HTTPS 与证书；网关不接管反代，默认监听 `127.0.0.1:8765` 仅限本机调试；实际跨主机部署须绑定飞牛具体私网 IP、启用后端 TLS，`trusted_proxies` 仅允许 Lucky 单一 IP，并用主机防火墙限制来源 |
+| 反向代理边界 | 由用户现有 **Lucky** 负责公网 HTTPS 与证书；网关不接管反代，默认监听 `127.0.0.1:8765` 仅限本机调试；实际跨主机部署须绑定飞牛具体私网 IP，默认内网 HTTP（可选 TLS），`trusted_proxies` 仅允许 Lucky 单一 IP，并用主机防火墙限制来源 |
 | 数据库驱动 | 纯 Go `modernc.org/sqlite`（零 CGO、WAL 模式、事务版本迁移），避免 fnOS glibc 差异 |
 | 本机管理与热重载 | 单二进制 `watch-gateway`（`serve` + `admin` 子命令）+ `$TRIM_PKGVAR/admin.sock`（`0600`）；热重载先全量校验，失败保留旧配置，成功原子切换并自动递增 `revision` |
 | WOL 在线探测 | 可选固定 `ip:port` 纯 TCP 探测（500ms 超时），零特权需求；未配置 `probe_addr` 时仅发魔术包 |
@@ -46,8 +48,8 @@
 ```mermaid
 flowchart LR
   W["WATCH 6 (API 26 ArkTS)"] -->|"HTTPS https://host[:port]/watch/v1/*"| L["Lucky 反向代理 (TLS / 路径限制 / XFF)"]
-  L -->|"内网 HTTPS + 仅 Lucky IP"| G["fnOS 原生 watch-gateway (Go)"]
-  G -->|"REST Bearer (专用低权限账号)"| HA["Home Assistant"]
+  L -->|"内网 HTTP + 仅 Lucky IP"| G["fnOS 原生 watch-gateway (Go)"]
+  G -->|"固定私网 HTTP(S) REST Bearer (专用低权限账号)"| HA["Home Assistant"]
   G -->|"/proc + statfs (只读)"| SYS["fnOS 系统指标"]
   G -->|"UDP:9 魔术包 / 可选 TCP:500ms"| LAN["固定 WOL 目标主机"]
   G -->|"WAL 事务"| DB["SQLite (设备/配对/幂等/审计)"]
@@ -288,7 +290,7 @@ stateDiagram-v2
    - 同一 `X-Request-Id` 10 并发重发仅执行 1 次上游调用；同 ID 异参返回 `409`。
    - `revision` 不匹配 / `expectedState` 不匹配返回 `409` 且不调用上游。
    - 模拟进程重启：遗留 `pending` 操作启动立刻转为 `unknown`，不再下发。
-   - 配置热重载：非法 YAML / 越权实体 / 非 loopback 无 TLS 拒绝并保留旧配置与旧 `revision`；合法变更原子切换并递增 `revision`。
+   - 配置热重载：非法 YAML / 越权实体 / 非私网监听或未配置精确私网代理拒绝并保留旧配置与旧 `revision`；合法变更原子切换并递增 `revision`。
    - 上游 HA `401` 转 `502`（不误发 `401`）；HA 重定向被拒绝；审计日志脱敏断言。
 2. **M1 Provider 与 FPK 校验**：
    - Mock HA 测试 `ha_switch` 同步短窗确认、超时转 `202 pending` 异步收敛与 6s `unknown` 截断；HA 断连时 `sysinfo`/`wol` 仍正常返回。
@@ -346,3 +348,8 @@ stateDiagram-v2
 - CI 负责代码与模拟生命周期/管理 API 测试、独立 FPK 构建；真实飞牛桌面入口与代理 Socket 访问仍需用户安装验收。
 
 **验证记录**：源码 `6f6b81f`，GitHub Actions [51010532957](https://github.com/liu770172149/Watch6Bridge/actions/runs/51010532957) 全部成功；23 个顶层 Go 测试与 11 个子测试、vet/race、JS 语法检查、管理 API 鉴权/CSRF/保存/回滚/授权/撤销、Linux 模拟安装/启动/停止/升级通过。产物 [17526468521](https://github.com/liu770172149/Watch6Bridge/actions/runs/51010532957/artifacts/17526468521)，未签名 `Watch6Gateway-0.1.0-2-x86-unsigned.fpk`（SHA-256 `ccb5390b8f3c4504d3ae21a8f3411ede4fb9be01c2246880ca1e089966857b02`），已下载校验外层 manifest、向导、UI 注册、内嵌 ELF 与独立构建一致；真实飞牛统一网关与桌面显示未验证。旧 0.1.0-1 用户已安装，推荐直接升级，不卸载。
+
+
+## 10. M1 局域网 HTTP 调整（2026-12-22）
+
+FPK 0.1.0-3 为管理界面增量升级。Lucky 公网 TLS 终止 + HTTP 内网回源，HA 支持固定私网 HTTP，均不放开公网明文访问。保留现有已启用的 TLS 配置直到管理员显式切换，存储目录及设备数据库不变。HA origin 变化仍要求新 Token、重新确认实体授权。新增严格代理来源及协议声明回归、禁止公网上的 HA HTTP、实际 CI runner 内网 HTTP listener、HA HTTP fixture 与管理 UI 保存切换校验。不改变手表 API、M2 计划或音乐工程。

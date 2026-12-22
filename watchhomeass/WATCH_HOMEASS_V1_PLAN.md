@@ -25,17 +25,17 @@ V1 不开发：局域网直连、私网 HTTP、LAN/WAN 自动回退/借网、Doc
 ```mermaid
 flowchart LR
   W["WATCH 6 · Wi-Fi / eSIM"] -->|"唯一 HTTPS 域名"| R["反向代理：TLS 与限流"]
-  R -->|"同机 loopback / 安全内部通道"| G["fnOS 原生 watch-gateway"]
-  G --> HA["HA REST：专用低权限账户"]
+  R -->|"内网 HTTP（可选 TLS）/ 仅 Lucky IP"| G["fnOS 原生 watch-gateway"]
+  G -->|"固定私网 HTTP 或 HTTPS"| HA["HA REST：专用低权限账户"]
   G --> N["fnOS 只读指标 / 固定 WOL"]
   G --> DB["SQLite：设备授权 / 操作状态 / 审计"]
-  A["fnOS 管理员 · 本地配置/CLI"] --> G
+  A["fnOS 管理员 · 原生 UI"] --> G
 ```
 
 - 手表配置只有 `serverUrl`，例如 `https://watch-gateway.example.com`（占位）；不允许输入 HTTP、URL 凭证、任意 API 路径或跟随重定向。不关闭证书链、期限和主机名校验，也不在失败时降级。
-- 建议使用独立子域名及可信 CA 证书，复用现有公网反向代理设施；外网只发布 `/watch/v1/` 明确列出的接口和方法，不发布 fnOS 管理页面、HA 管理 API、数据库或原生监听端口。原始服务 loopback 仅用于同机/本地开发；已确认 Lucky 与飞牛在同一局域网不同主机，生产网关绑定飞牛具体内网 IP，启用后端 TLS 并要求 Lucky 验证证书，防火墙及网关仅允许 Lucky 源 IP；不把明文服务暴露至网络。
-- fnOS 管理操作（生成配对码、撤销设备、更新配置）仅走本机管理员 CLI；可选本地管理 UI 使用 fnOS 登录态和管理员校验的统一网关/Unix Socket。手表入口使用自己的设备凭证，不依赖 fnOS 网页 Session，也不信任公网请求中的 fnOS 身份 Header。
-- 网关到 HA 的地址由管理员配置，固定目标，不允许手表指定或透传 URL。跨主机时优先 HTTPS 或经认证加密的内部通道；HA Token 仅在网关服务端保存。WOL 仅由网关向固定 MAC 和网段发包，不是手表局域网通信。
+- 建议使用独立子域名及可信 CA 证书，复用现有公网反向代理设施；外网只发布 `/watch/v1/` 明确列出的接口和方法，不发布 fnOS 管理页面、HA 管理 API、数据库或原生监听端口。原始服务 loopback 仅用于同机/本地开发；已确认 Lucky 与飞牛在同一局域网不同主机，生产网关绑定飞牛具体内网 IP，按 2026-12-22 用户最新决定使用内网 HTTP（可选启用后端 TLS 并校验证书），防火墙及网关仅允许 Lucky 精确私网 IP；HTTP 回源必须由 Lucky 可信转发 X-Forwarded-Proto=https 及 X-Forwarded-For，不把明文端口暴露至公网。
+- fnOS 管理操作（生成配对码、撤销设备、更新配置）由飞牛管理员 UI 操作，经 fnOS 登录态和管理员校验的统一网关/Unix Socket；本机 CLI 仅诊断。手表入口使用自己的设备凭证，不依赖 fnOS 网页 Session，也不信任公网请求中的 fnOS 身份 Header。
+- 网关到 HA 的地址由管理员配置，固定目标，不允许手表指定或透传 URL。依用户要求，HA 内网使用 HTTP，限制为明确 RFC1918/ULA 私网 IP 或 loopback；HTTPS 仍可选，公开地址必须 HTTPS。HA Token 在网关服务端安全保存，但 HTTP 内网传输未加密。WOL 仅由网关向固定 MAC 和网段发包，不是手表局域网通信。
 
 ## 3. fnOS 原生 FPK 实现
 

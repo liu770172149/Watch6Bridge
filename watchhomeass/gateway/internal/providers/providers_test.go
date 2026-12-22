@@ -131,11 +131,54 @@ func TestHAUnavailableAndScene(t *testing.T) {
 	}
 }
 func TestHAOriginValidation(t *testing.T) {
-	for _, u := range []string{"http://test.invalid", "https://user:password@test.invalid", "https://test.invalid/path", "https://test.invalid?x=1"} {
+	for _, u := range []string{"http://test.invalid", "http://8.8.8.8:8123", "http://169.254.169.254", "http://[2001:4860:4860::8888]:8123", "http://192.168.1.1:0", "http://user:pass@192.168.1.1", "https://user:password@test.invalid", "https://test.invalid/path", "https://test.invalid?x=1"} {
 		if h, e := NewHAClient(config.HA{BaseURL: u, TokenFile: "ha-token"}, t.TempDir()); e == nil {
 			h.Close()
 			t.Fatal("accepted", u)
 		}
+	}
+}
+func TestHALocalHTTP(t *testing.T) {
+	var seen atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen.Add(100); w.WriteHeader(200) }))
+	defer target.Close()
+	sv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Error("wrong token")
+			w.WriteHeader(401)
+			return
+		}
+		seen.Add(1)
+		switch r.URL.Path {
+		case "/api/":
+			w.Write([]byte(`{"message":"API running."}`))
+		case "/api/states/light.study":
+			w.Write([]byte(`{"state":"on","attributes":{}}`))
+		case "/api/services/light/turn_off":
+			http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer sv.Close()
+	dir := t.TempDir()
+	if e := os.WriteFile(filepath.Join(dir, "ha-token"), []byte("fixture-token"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	h, e := NewHAClient(config.HA{BaseURL: sv.URL, TokenFile: "ha-token"}, dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer h.Close()
+	if e = h.Probe(context.Background()); e != nil {
+		t.Fatal(e)
+	}
+	it := config.Item{Type: "ha_switch", EntityID: "light.study", Risk: "low"}
+	if state, e := h.Read(context.Background(), it); e != nil || state.State != "on" {
+		t.Fatal(state, e)
+	}
+	if e = h.Execute(context.Background(), it, "off"); e == nil || seen.Load() != 3 {
+		t.Fatal("redirect followed or missing request", seen.Load(), e)
 	}
 }
 func TestMetricsParsers(t *testing.T) {

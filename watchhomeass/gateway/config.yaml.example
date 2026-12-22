@@ -1,5 +1,5 @@
-# M0 local development only; production binds fnOS's specific LAN IP,
-# requires backend TLS and Lucky's exact IP allowlist (see plan).
+# Local development only; production binds fnOS's specific LAN IP,
+# and Lucky's exact private IP allowlist. Public HTTPS terminates at Lucky.
 schema_version: 1
 server:
   listen: "127.0.0.1:8765"

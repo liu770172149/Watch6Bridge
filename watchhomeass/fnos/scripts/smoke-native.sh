@@ -26,7 +26,7 @@ test "$(stat -c %a "$ui")" = 600
 test "$(cat "$TRIM_PKGETC/storage.path")" = "$TRIM_PKGVAR/watch-gateway"
 test -f "$TRIM_PKGVAR/watch-gateway/config.yaml"
 python3 - "$bin" "$sock" "$ui" <<'PY'
-import json, subprocess, urllib.request, urllib.error, sys, uuid, http.client, socket, copy, tempfile, pathlib
+import json, subprocess, urllib.request, urllib.error, sys, uuid, http.client, socket, copy, tempfile, pathlib, ipaddress
 bin,sock,ui=sys.argv[1:]
 def admin(*args): return json.loads(subprocess.check_output([bin,"admin",args[0],"--socket",sock,*args[1:]],text=True))
 def call(path,method="GET",body=None,token=None):
@@ -104,6 +104,29 @@ with tempfile.TemporaryDirectory() as td:
  assert status==409,(status,data)
 assert call("/watch/v1/health")["ok"]
 assert json.loads(uicall("/api/config")[1])["hash"]==fresh["hash"]
+lanips=[i["local"] for link in json.loads(subprocess.check_output(["ip","-j","-4","addr","show"],text=True)) for i in link.get("addr_info",[]) if i.get("scope")=="global" and any(ipaddress.ip_address(i["local"]) in ipaddress.ip_network(n) for n in ["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"])]
+assert lanips, "CI runner requires a private IPv4 fixture"
+lan=lanips[0]
+new=copy.deepcopy(fresh["config"])
+new["Server"]["Listen"]=lan+":8765"
+new["Server"]["TrustedProxies"]=[lan+"/32"]
+status,data=uicall("/api/save","POST",{"Config":new,"Hash":fresh["hash"]},authenticated)
+assert status==200,(status,data)
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+endpoint="http://"+lan+":8765/watch/v1/health"
+def lanhealth(headers):
+ try:
+  with opener.open(urllib.request.Request(endpoint,headers=headers),timeout=5) as response:return response.status
+ except urllib.error.HTTPError as e:return e.code
+assert lanhealth({})==403
+assert lanhealth({"X-Forwarded-Proto":"http","X-Forwarded-For":"203.0.113.8"})==403
+assert lanhealth({"X-Forwarded-Proto":"https","X-Forwarded-For":"203.0.113.8"})==200
+lanconfig=json.loads(uicall("/api/config")[1])
+assert not lanconfig["config"]["Server"]["TLSCert"]
+status,data=uicall("/api/save","POST",{"Config":fresh["config"],"Hash":lanconfig["hash"]},authenticated)
+assert status==200,(status,data)
+assert call("/watch/v1/health")["gatewayId"]==health["gatewayId"]
+print("Private HTTP reverse-proxy listener with HTTPS attestation verified")
 assert uicall("/api/devices/"+credential["deviceId"]+"/grant","POST",{"items":["cpu"]},authenticated)[0]==200
 assert uicall("/api/devices/"+credential["deviceId"]+"/revoke","POST",{},authenticated)[0]==200
 try:

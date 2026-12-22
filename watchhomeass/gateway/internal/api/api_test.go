@@ -276,9 +276,31 @@ func TestProxyBoundaryAndHeaders(t *testing.T) {
 	req.RemoteAddr = "192.168.1.2:1234"
 	req.TLS = nil
 	if _, ok := clientIP(req, sv); ok {
-		t.Fatal("unencrypted hop")
+		t.Fatal("plaintext hop without HTTPS protocol attestation")
 	}
-	req.TLS = &tls.ConnectionState{}
+	req.Header.Set("X-Forwarded-Proto", "http")
+	if _, ok := clientIP(req, sv); ok {
+		t.Fatal("public HTTP accepted")
+	}
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if ip, ok := clientIP(req, sv); !ok || ip != "203.0.113.9" {
+		t.Fatal("trusted LAN HTTP rejected", ip, ok)
+	}
+	req.RemoteAddr = "192.168.1.3:1234"
+	if _, ok := clientIP(req, sv); ok {
+		t.Fatal("spoofed HTTP proxy headers accepted")
+	}
+	req.RemoteAddr = "192.168.1.2:1234"
+	req.Header.Add("X-Forwarded-Proto", "https")
+	if _, ok := clientIP(req, sv); ok {
+		t.Fatal("ambiguous protocol accepted")
+	}
+	req.Header.Set("X-Forwarded-Proto", "https")
+	sv.TLSCert = "/fake/cert"
+	if _, ok := clientIP(req, sv); ok {
+		t.Fatal("configured backend TLS downgraded")
+	}
+	sv.TLSCert = ""
 	req.Header.Del("X-Forwarded-For")
 	if _, ok := clientIP(req, sv); ok {
 		t.Fatal("missing trusted-forward chain")

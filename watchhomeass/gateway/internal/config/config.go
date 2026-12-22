@@ -107,6 +107,23 @@ func titleOK(v string) bool {
 	return strings.TrimSpace(v) != "" && utf8.RuneCountInString(v) <= 24 && !strings.ContainsAny(v, "\r\n\t")
 }
 func validPort(port string) bool { n, e := strconv.Atoi(port); return e == nil && in(n, 1, 65535) }
+
+// ValidateHAOrigin permits verified HTTPS or plain HTTP to a literal
+// RFC1918/ULA (or loopback) address only, never a DNS name or public HTTP.
+// A fixed address avoids DNS rebinding on the unencrypted HA hop.
+func ValidateHAOrigin(origin string) error {
+	u, e := url.Parse(origin)
+	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || (u.Path != "" && u.Path != "/") || (u.Port() != "" && !validPort(u.Port())) || strings.HasSuffix(u.Host, ":") {
+		return errors.New("HA URL must be HTTP(S) origin without path or credentials")
+	}
+	if u.Scheme == "http" {
+		ip, e := netip.ParseAddr(u.Hostname())
+		if e != nil || ip.Zone() != "" || !(ip.Unmap().IsPrivate() || ip.Unmap().IsLoopback()) {
+			return errors.New("HA HTTP requires a literal private IP (or loopback); public addresses require HTTPS")
+		}
+	}
+	return nil
+}
 func (c Config) Validate() error {
 	s := c.Server
 	if c.SchemaVersion != 1 {
@@ -114,18 +131,18 @@ func (c Config) Validate() error {
 	}
 	host, port, err := net.SplitHostPort(s.Listen)
 	addr, e := netip.ParseAddr(host)
-	if err != nil || e != nil || !validPort(port) || addr.IsUnspecified() {
+	if err != nil || e != nil || !validPort(port) || addr.IsUnspecified() || addr.Zone() != "" {
 		return errors.New("listen must be a concrete IP and port")
 	}
-	if !addr.IsLoopback() && (!addr.IsPrivate() || s.TLSCert == "" || s.TLSKey == "" || len(s.TrustedProxies) == 0) {
-		return errors.New("non-loopback listener requires private IP, TLS and explicit trusted proxies")
+	if !addr.IsLoopback() && (!addr.IsPrivate() || len(s.TrustedProxies) == 0) {
+		return errors.New("non-loopback listener requires private IP and explicit trusted proxies")
 	}
 	if (s.TLSCert == "") != (s.TLSKey == "") {
 		return errors.New("both TLS paths required")
 	}
 	for _, v := range s.TrustedProxies {
 		prefix, e := netip.ParsePrefix(v)
-		if e != nil || prefix.Bits() != prefix.Addr().BitLen() || (!prefix.Addr().IsPrivate() && !prefix.Addr().IsLoopback()) {
+		if e != nil || prefix.Bits() != prefix.Addr().BitLen() || (!prefix.Addr().IsPrivate() && !(addr.IsLoopback() && prefix.Addr().IsLoopback())) {
 			return errors.New("proxy must be one explicit private or loopback IP CIDR")
 		}
 	}
@@ -133,9 +150,8 @@ func (c Config) Validate() error {
 		return errors.New("server limits out of range")
 	}
 	if c.HA.BaseURL != "" {
-		u, e := url.Parse(c.HA.BaseURL)
-		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-			return errors.New("HA base URL must be HTTPS origin")
+		if e := ValidateHAOrigin(c.HA.BaseURL); e != nil {
+			return e
 		}
 		if c.HA.TokenFile == "" || filepath.Base(c.HA.TokenFile) != c.HA.TokenFile || c.HA.TokenFile == "." || c.HA.TokenFile == ".." {
 			return errors.New("HA token_file must be a local filename")

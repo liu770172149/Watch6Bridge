@@ -18,7 +18,7 @@ func TestConfigSafety(t *testing.T) {
 		name string
 		edit func(*Config)
 	}{
-		{"off-host plaintext", func(c *Config) { c.Server.Listen = "192.168.1.10:8765" }},
+		{"off-host without private proxy", func(c *Config) { c.Server.Listen = "192.168.1.10:8765" }},
 		{"public bind", func(c *Config) { c.Server.Listen = "0.0.0.0:8765" }},
 		{"wildcard proxy", func(c *Config) { c.Server.TrustedProxies = []string{"192.168.1.0/24"} }},
 		{"high risk", func(c *Config) { c.Groups[0].Items[0].Risk = "high" }},
@@ -27,7 +27,11 @@ func TestConfigSafety(t *testing.T) {
 		{"arbitrary command", func(c *Config) { c.Groups[0].Items[0].Type = "shell" }},
 		{"WOL public", func(c *Config) { c.Groups[1].Items[1].Broadcast = "8.8.8.8" }},
 		{"probe DNS", func(c *Config) { c.Groups[1].Items[1].ProbeAddr = "example.com:80" }},
-		{"HA http", func(c *Config) { c.HA.BaseURL = "http://example.invalid" }},
+		{"HA HTTP hostname", func(c *Config) { c.HA.BaseURL = "http://example.invalid" }},
+		{"HA public IPv4 HTTP", func(c *Config) { c.HA.BaseURL = "http://8.8.8.8:8123" }},
+		{"HA public IPv6 HTTP", func(c *Config) { c.HA.BaseURL = "http://[2001:4860:4860::8888]:8123" }},
+		{"HA link-local HTTP", func(c *Config) { c.HA.BaseURL = "http://169.254.169.254" }},
+		{"HA invalid port", func(c *Config) { c.HA.BaseURL = "http://192.168.1.1:65536" }},
 		{"token path escape", func(c *Config) { c.HA.TokenFile = "../token" }},
 	}
 	for _, tc := range cases {
@@ -46,6 +50,16 @@ func TestConfigSafety(t *testing.T) {
 	c.Server.TrustedProxies = []string{"192.168.1.2/32"}
 	if e := c.Validate(); e != nil {
 		t.Fatal(e)
+	}
+	c.Server.TLSCert = ""
+	c.Server.TLSKey = ""
+	c.HA.BaseURL = "http://192.168.1.20:8123"
+	if e := c.Validate(); e != nil {
+		t.Fatal("LAN HTTP should be accepted", e)
+	}
+	c.HA.BaseURL = "http://[fd01::1234]:8123"
+	if e := c.Validate(); e != nil {
+		t.Fatal("private IPv6 HTTP should be accepted", e)
 	}
 }
 func TestStrictYAML(t *testing.T) {

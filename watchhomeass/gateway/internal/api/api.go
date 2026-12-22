@@ -245,8 +245,18 @@ func clientIP(r *http.Request, sv config.Server) (string, bool) {
 	bind, _, _ := net.SplitHostPort(sv.Listen)
 	addr, _ := netip.ParseAddr(bind)
 	trusted := sv.ProxyAllowed(peer)
-	if !addr.IsLoopback() && (r.TLS == nil || !trusted) {
-		return "", false
+	if !addr.IsLoopback() {
+		// An internal plaintext hop is allowed only from the explicitly trusted
+		// LAN reverse proxy; it must attest that the client used HTTPS.
+		if !trusted || !peer.IsPrivate() {
+			return "", false
+		}
+		if r.TLS == nil {
+			proto := r.Header.Values("X-Forwarded-Proto")
+			if sv.TLSCert != "" || len(proto) != 1 || proto[0] != "https" {
+				return "", false
+			}
+		}
 	}
 	if !trusted {
 		return peer.String(), addr.IsLoopback() && peer.IsLoopback()

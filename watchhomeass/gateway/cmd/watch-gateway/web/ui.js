@@ -10,7 +10,7 @@ function input(parent,obj,key,title,type='text',options=null){
  if(options){control=el('select');for(const [value,name] of options){const o=el('option',name);o.value=value;control.append(o);}}
  else {control=el('input');control.type=type;if(type==='number')control.step='1';}
  const val=obj[key];control.value=Array.isArray(val)?val.join(', '):(val??'');
- control.addEventListener('input',()=>{obj[key]=type==='number'?Number(control.value):key==='TrustedProxies'?control.value.split(',').map(x=>x.trim()).filter(Boolean):control.value;changed();});
+ control.addEventListener('input',()=>{obj[key]=type==='number'?Number(control.value):key==='TrustedProxies'?control.value.split(',').map(x=>x.trim()).filter(Boolean).map(x=>x.includes('/')?x:x+(x.includes(':')?'/128':'/32')):control.value;changed();});
  l.append(control);parent.append(l);return control;
 }
 function button(parent,title,fn,cls=''){const b=el('button',title,cls);b.type='button';b.addEventListener('click',fn);parent.append(b);return b;}
@@ -34,9 +34,9 @@ const risks=[['readonly','只读'],['low','低风险'],['medium','中风险（�
 function render(){
  const n=$('network-fields');n.replaceChildren();
  input(n,draft.Server,'Listen','监听 IP 与端口（例如 192.168.1.10:8765）');
- input(n,draft.Server,'TrustedProxies','Lucky IP/CIDR（多个用逗号隔开）');
- $('tls-state').textContent=draft.Server.TLSCert?'已配置 TLS 证书':'未配置 TLS，当前仅支持本机测试';
- const h=$('ha-fields');h.replaceChildren();input(h,draft.HA,'BaseURL','HA HTTPS 地址');
+ input(n,draft.Server,'TrustedProxies','Lucky 私网 IP（可直接填写 IP，多个用逗号隔开）');
+ $('tls-state').textContent=draft.Server.TLSCert?'已配置 TLS 证书':'内网 HTTP（无需证书；仅允许指定 Lucky）';
+ const h=$('ha-fields');h.replaceChildren();input(h,draft.HA,'BaseURL','HA HTTP(S) 地址（例如 http://192.168.1.20:8123）');
  $('token-state').textContent=draft.HA.TokenFile?'Token 已配置，内容不可查看':'尚未配置 Token';
  const adv=$('advanced-fields');adv.replaceChildren();
  [['PairTTL','配对码有效期（秒）'],['TokenTTL','设备 Token 有效期（秒）'],['IdempotencyTTL','操作记录去重有效期（秒）'],['StaleAfter','状态过期时间（秒）'],['DashboardTimeout','仪表盘超时（毫秒）'],['ItemTimeout','单项超时（毫秒）']].forEach(([k,t])=>input(adv,draft.Server,k,t,'number'));
@@ -89,7 +89,7 @@ $('restart').onclick=()=>action(async()=>{if(!confirm('重启网关？未保存�
 $('save').onclick=()=>action(async()=>{if(!draft)return;secure();if(!confirm('保存配置并重启网关？手表连接会短暂中断。'))return;
  await api('save',{Config:draft,Hash:draftHash,Token:$('token').value.trim(),Certificate:$('cert').value.trim(),PrivateKey:$('key').value.trim(),DisableTLS:$('disable-tls').checked});
  await load(true);message('已保存并应用配置','success');});
-$('ha-probe').onclick=()=>action(async()=>{secure();await api('ha-probe',{});message('HA HTTPS 及 Token 验证成功','success');});
+$('ha-probe').onclick=()=>action(async()=>{secure();await api('ha-probe',{});message('HA 连接及 Token 验证成功','success');});
 $('devices-refresh').onclick=()=>action(loadDevices);
 $('pair-create').onclick=()=>action(async()=>{secure();if(dirty)throw Error('请先保存项目配置');const items=selected($('pair-items'));if(!items.length)throw Error('请选择至少一个项目');if(!confirm('生成新的配对码？旧配对码将失效。'))return;const d=await api('pair-codes',{items});$('pair-code').textContent=d.pairCode;clearTimeout(pairTimer);pairTimer=setTimeout(()=>{$('pair-code').textContent='配对码已过期';},current.config.Server.PairTTL*1000);});
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});

@@ -325,7 +325,7 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer ha.Close()
 		if e = ha.Probe(r.Context()); e != nil {
-			bad(w, 502, "HA HTTPS 或令牌验证失败")
+			bad(w, 502, "HA 地址或令牌验证失败")
 			return
 		}
 		reply(w, 200, map[string]bool{"ok": true})
@@ -427,7 +427,7 @@ func (m *manager) save(req saveRequest) error {
 	}
 	if c.HA.BaseURL == "" {
 		if req.Token != "" {
-			return errors.New("先填写 HA HTTPS 地址")
+			return errors.New("先填写 HA HTTP(S) 地址")
 		}
 		c.HA.TokenFile = ""
 	} else if req.Token != "" {
