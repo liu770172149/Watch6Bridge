@@ -45,7 +45,7 @@
 - 新增 WATCH 6 独立 unsigned HAP 构建脚本与 Actions，锁定官方 CLI 26.0.0.865 / Hvigor 6.26.9 / JDK 21。需要所有者提供官网有效下载 URL 与独立核验 SHA-256（repository secrets），未得到 SDK 时预检明确失败；不发布、不签名。
 - 新增 PlaybackIntent 播放代际与用户意图保护、取消延迟重试、断网回调隔离、后台任务/AVSession 释放、封面 HTTP/ImageSource/PixelMap 清理。暂停后系统媒体会话会释放，系统外部恢复能力待真机验证；旧事件与并发行为仍需 ArkTS 和真机检验。新增 16 个可移植生命周期断言（与原 21 项合计 37），GitHub Actions [49760650901](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650901) 已通过，日志 `Passed 37 protocol/lifecycle assertions`。HAP [49760650962](https://github.com/liu770172149/Watch6Bridge/actions/runs/49760650962) 预检失败：缺少官方工具包 URL 与 SHA-256，JDK 选择、SDK 下载及 ArkTS 编译均未执行，无 HAP。
 
-- dev/watch-music 从 dca9b8e 创建。W1 迁移 FinTune 音乐源码至 watch/，保留独立包名；增加 Jellyfin 音频流接口、HTTPS 地址约束、内存会话、网络注册与歌词 ticks 修正。
+- dev/watch-music 从 dca9b8e 创建。W1 迁移 FinTune 音乐源码至 watchmusic/，保留独立包名；增加 Jellyfin 音频流接口、HTTPS 地址约束、内存会话、网络注册与歌词 ticks 修正。
 - W1 提交 fbc0138：已从远端回读 3 个纯协议 .ets、测试 TS 与 Python 脚本，5 个文件的 Git blob SHA 与本地副本逐个一致；当前云端 Node 22.16.0 / TypeScript 5.8.3 实际运行通过 21 项断言（HTTPS 校验、Jellyfin 音频流参数与断点偏移、群晖 API 发现与路径/版本检查）。独立 GitHub Actions 协议测试 [49759480343](https://github.com/liu770172149/Watch6Bridge/actions/runs/49759480343) 已通过，Node 22.23.5 / TypeScript 5.8.3，日志 `Passed 21 protocol assertions`。尚无 HAP 编译/签名/真机证据。AVSession 停止/暂停生命周期、延迟重试及资源释放需进一步修复。
 - W2 已抽象音频流，曲库、认证、封面、歌词的统一层待实现。W3 已有 Audio Station 7.0.3 / DSM 7.1.1-42962 的 API 发现及版本校验基础；尚未连接真实 NAS。当时将 Navidrome 排在最后，现已取消。
 - [音乐计划](WATCH_MUSIC_PLAN.md)、[HAP 构建预研](WATCH_HAP_BUILD.md)。Android 暂停；以下历史记录保留。
@@ -88,7 +88,7 @@
 
 - 2026-12-16：Android 官方 Gradle 8.13 Wrapper 已提交（`e65f59e`），GitHub Actions 工作流已建立（`ce9ed38`）。首次及第二次云端运行失败于 `sdkmanager: command not found`，首次日志证实 Java 17、Gradle 8.13 与 Wrapper JAR 校验通过。`492283c` 修复 SDK 初始化，第三次构建 [49737048913](https://github.com/liu770172149/Watch6Bridge/actions/runs/49737048913) 已触发，记录此处时尚未取得成功产物。Android 编译、单测与真机安装仍待确认。main 未合并。
 
-- 2026-12-16：用户确认手机为一加 12 / ColorOS 16。新增 `android/`、`watch/` M0 最小源码与 [专项验收](M0_BOOTSTRAP.md)。仅静态工程准备；未执行 Gradle、Hvigor、HDC、ADB 或真机测试。
+- 2026-12-16：用户确认手机为一加 12 / ColorOS 16。新增 `android/`、`watchmusic/` M0 最小源码与 [专项验收](M0_BOOTSTRAP.md)。仅静态工程准备；未执行 Gradle、Hvigor、HDC、ADB 或真机测试。
 
 - Git 提交 `b45e101` 创建计划，`2801a6b` 收录 FinTune。保留的 FinTune 参考快照供手表工程开发参考。
 - 本机已能使用 Git 和 Python。交接检查时 PATH 未找到 java 和 hdc。现有 adb 来自固件工具目录，开发时请使用 Android SDK 自带版本。
@@ -97,7 +97,7 @@
 ## 下一次开发从哪里开始
 
 1. 按[环境指南](ENVIRONMENT.md)在目标电脑做一次干净克隆，记录工具版本、手机系统和表端固件，不记录账号、地址或设备序列号。
-2. 按 [手表工程指南](../watch/README.md) 和 [Android 工程指南](../android/README.md) 构建双端最小工程，完成本机调试签名、真机启动及 ColorOS 16 通知能力预研。
+2. 按 [手表工程指南](../watchmusic/README.md) 和 [Android 工程指南](../android/README.md) 构建双端最小工程，完成本机调试签名、真机启动及 ColorOS 16 通知能力预研。
 3. 完成 M0 后，优先验证模拟服务到手表的 HTTPS 请求及手机到手表的局域网可达性，按[测试清单](TESTING.md)记录结果，再进入卡片开发。
 
 后续每次交接记录日期、提交、实际执行的检查、结果、剩余阻塞和下一步。未通过的检查保持未勾选。
@@ -106,4 +106,4 @@
 
 - v0.3.1-dev 最终复查源码 0222630：117 项断言通过，HAP 构建成功（49775781665），75 条警告，Artifact 16987897508；完整验证见 WATCH_CODE_REVIEW.md。真机及构建工具链风险仍待核查。
 
-- 2026-12-16：v0.3.1-dev 真机测试前修复两处 P1：等待 AVPlayer 确认暂停，失败保留实际播放状态及播控；弱网重试在本轮起流时只走一次备用选网，局域网 NAS 保留正常选网。Dot 环境使用 Node 运行原有 117 项协议断言与 5 组播放器/网络模拟回归，均通过；未用此结果替代 ArkTS 构建或真机验收。回归命令：`node watch/tests/playback-recovery.test.cjs`（Node 24+）。HAP 和签名以本提交构建及设备验收为准。未扩展音源或跨页播放。
+- 2026-12-16：v0.3.1-dev 真机测试前修复两处 P1：等待 AVPlayer 确认暂停，失败保留实际播放状态及播控；弱网重试在本轮起流时只走一次备用选网，局域网 NAS 保留正常选网。Dot 环境使用 Node 运行原有 117 项协议断言与 5 组播放器/网络模拟回归，均通过；未用此结果替代 ArkTS 构建或真机验收。回归命令：`node watchmusic/tests/playback-recovery.test.cjs`（Node 24+）。HAP 和签名以本提交构建及设备验收为准。未扩展音源或跨页播放。

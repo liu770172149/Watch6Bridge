@@ -71,7 +71,7 @@ Watch6Bridge/
 ├── code/                    已有参考快照（FinTune）
 ├── android/                 Android 手机伴侣
 │   └── app/
-├── watch/                   HarmonyOS 手表应用
+├── watchmusic/              HarmonyOS 手表应用
 │   ├── AppScope/
 │   └── entry/
 ├── protocol/                通信协议与测试样例
@@ -89,7 +89,7 @@ Watch6Bridge/
 └── README.md
 ```
 
-当前已有参考快照、开发文档与 android、watch 最小源码（尚未编译）。protocol 和 simulator 随里程碑创建。换机请先读[环境指南](ENVIRONMENT.md)和[进度](PROGRESS.md)。
+当前已有参考快照、开发文档与 `android/`、`watchmusic/` 最小源码（尚未编译）。protocol 和 simulator 随里程碑创建。换机请先读[环境指南](ENVIRONMENT.md)和[进度](PROGRESS.md)。
 
 ## 三、第一版功能
 

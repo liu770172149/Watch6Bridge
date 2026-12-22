@@ -10,13 +10,13 @@
 
 - 独立手表应用只维护 Jellyfin 和 Audio Station（DSM 7.1.1-42962 / 套件 7.0.3）两个音源。Navidrome / OpenSubsonic 的登录、曲库与播放已取消，不纳入开发、测试或发布验收。Android、活动同步及其他业务继续暂停。
 - 先读 [音乐开发计划](doc/WATCH_MUSIC_PLAN.md) 与 [HAP 构建预研](doc/WATCH_HAP_BUILD.md)。以下历史手机伴侣规则仅适用于暂停工作线。
-- 只改 watch/、相关文档及明确授权的手表 CI。保持 code/fintune/、android/、main 不变。公开仓库不得提交真实账号、服务器地址、SID、Token 或签名材料。
+- 只改 watchmusic/、相关文档及明确授权的手表 CI。保持 code/fintune/、android/、main 不变。公开仓库不得提交真实账号、服务器地址、SID、Token 或签名材料。
 
 ## 产品边界（历史手机伴侣工作线）
 
 手机没有 Root，使用者已安装 Shizuku、Dhizuku，但首版必须在缺少两者时正常运行。保留原版华为运动健康，不依赖 LSPosed、私有接口或修改宿主。目标是真机 WATCH 6，手表前台展示应用内卡片。不得将 FinTune 的音频后台模式用于普通数据同步。
 
-- 自研代码按计划放入 `android/`、`watch/`、`protocol/` 和 `simulator/`。未创建的目录按里程碑新增，音乐工作线可按原许可迁移参考实现至 watch/，保留来源并使用独立包名；禁止直接发布原始参考快照。
+- 自研代码按计划放入 `android/`、`watchmusic/`、`protocol/` 和 `simulator/`。未创建的目录按里程碑新增，音乐工作线可按原许可迁移参考实现至 watchmusic/，保留来源并使用独立包名；禁止直接发布原始参考快照。
 - `code/fintune/` 是固定参考快照。未经明确要求不修改、不执行批量格式化、不覆盖原许可证。需要编译参考代码时使用独立副本。参考边界见[源码导读](doc/REFERENCE.md)。
 - 手机先按白名单筛选，再生成允许的业务字段。拒绝原始通知、取餐码、验证码和凭据进入传输、日志、测试样例或 Git。无法安全解析时丢弃相应内容。
 

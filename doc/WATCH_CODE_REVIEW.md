@@ -20,10 +20,10 @@
 | R14 | P1 待验证 | PlayerPage.ets:31,47-52,191-218; module.json5:13-25 | 音量 API 弃用、系统能力/权限告警 | 捕获异步失败；不增加 ACCESS_NOTIFICATION_POLICY，不盲目更换未验证 wearable API；需真机验证 |
 | R15 | P1 待验证 | SessionService.ets:35-105 | 暂停销毁 AVSession 可能使蓝牙耳机不能恢复；后台任务启动停止失败需实机验证 | 保留现有策略，关闭旧会话回调；记录设备验证 |
 | R16 | P2 | AppConfig.ets:27-150; MenuPanel.ets:142-176; BrowsePage.ets:86,110,147; LibraryBrowserView.ets:152,177,203,222; Index.ets:31,59,86 | Preferences 可能抛异常；getContext/AlertDialog/音量 API 弃用 | 补关键调用 catch；编译警告逐项归类，未全部迁移旧 API |
-| R17 | P2 | entry/src/test/LocalUnit.test.ets:1-27; watch/oh-package.json5 | Hypium 只是模板，未纳入 CI，不能当作有效测试 | portable tests 扩充；Hypium 真机测试仍未配置 |
-| R18 | P1 待验证 | watch/ci/build-hap.sh:29-33; run 49770958037 | 工具链 npm audit 报 1 high severity，日志未给包名/CVE | 不盲目升级 SDK 或 audit fix --force；后续在隔离 runner 定位依赖及 advisory |
+| R17 | P2 | entry/src/test/LocalUnit.test.ets:1-27; watchmusic/oh-package.json5 | Hypium 只是模板，未纳入 CI，不能当作有效测试 | portable tests 扩充；Hypium 真机测试仍未配置 |
+| R18 | P1 待验证 | watchmusic/ci/build-hap.sh:29-33; run 49770958037 | 工具链 npm audit 报 1 high severity，日志未给包名/CVE | 不盲目升级 SDK 或 audit fix --force；后续在隔离 runner 定位依赖及 advisory |
 | R19 | P2 | sources/MusicSourceProvider.ets:23-32; SynologyApiDiscovery.ets:19-32 | 地址端口范围未检查，发现路径/成功标志需严格验证 | 端口范围与路径/成功标志校验、回归测试 |
-| R20 | P2 | watch/entry/src/main/ets/common/PlayerModel.ets:290-340; PlayerPage.ets:87-103; LyricsPage.ets:148-166 | 周期轮询功耗、长列表、封面图片峰值内存无法仅凭源码量化 | 页面退出停止轮询；后续实测功耗/内存，无性能数值承诺 |
+| R20 | P2 | watchmusic/entry/src/main/ets/common/PlayerModel.ets:290-340; PlayerPage.ets:87-103; LyricsPage.ets:148-166 | 周期轮询功耗、长列表、封面图片峰值内存无法仅凭源码量化 | 页面退出停止轮询；后续实测功耗/内存，无性能数值承诺 |
 
 ## 文件覆盖
 
@@ -42,7 +42,7 @@
 
 以下 92 条均来自 v0.3.0-dev 的原始编译日志，位置为基线，不是修改后行号；异常警告不能一律视作缺陷，权限/能力须实机核验。
 
-| # | 基线位置（watch/ 下） | 原始警告 |
+| # | 基线位置（watchmusic/ 下） | 原始警告 |
 |---|---|---|
 | 1 | `entry/src/main/ets/common/JellyfinClient.ets:162:38` | Function may throw exceptions. Special handling is required. |
 | 2 | `entry/src/main/ets/sources/synology/SynologyClient.ets:43:29` | Function may throw exceptions. Special handling is required. |

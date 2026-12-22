@@ -18,7 +18,7 @@ local.properties
 *.pem
 *.key
 signing-configs/
-/watch/build-profile.json5
+/watchmusic/build-profile.json5
 /android/keystore.properties
 build/
 *.apk

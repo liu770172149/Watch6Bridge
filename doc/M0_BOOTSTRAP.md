@@ -4,7 +4,7 @@
 
 ## 当前新增
 - android/：独立 Kotlin + Compose 工程、通知访问授权入口、默认网络类别、显式选择来源的字段存在性计数；不读取值、不保存原文、不联网。测试覆盖未授权来源、计数、断开和停止。
-- watch/：独立 API 26 wearable Stage 工程、圆屏首页、生命周期日志、无签名构建模板。
+- watchmusic/：独立 API 26 wearable Stage 工程、圆屏首页、生命周期日志、无签名构建模板。
 - 开发工具选择为候选：Android AGP 8.13.2 / Gradle 8.13 / JDK 17 / Kotlin 2.2.21 / SDK 36；WATCH 6 API 26。Android Wrapper 由本机可信 Gradle 生成，Hvigor 使用 IDE 工具链。
 - 自研业务代码独立实现，不直接引入第三方 GPL 业务实现；保留 FinTune 参考快照。
 

@@ -1,5 +1,5 @@
 // Node 24+: run actual .ets control flow with mocked HarmonyOS boundaries.
-// Run: node watch/tests/playback-recovery.test.cjs
+// Run: node watchmusic/tests/playback-recovery.test.cjs
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');

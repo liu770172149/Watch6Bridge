@@ -3,7 +3,7 @@ on:
   push:
     branches: [dev/watch-music]
     paths:
-      - 'watch/**'
+      - 'watchmusic/**'
       - '.github/workflows/watch-protocol.yml'
 permissions:
   contents: read
@@ -29,4 +29,4 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/watch-test" --ignore-scripts --no-audit --no-fund typescript@5.8.3
           export PATH="$RUNNER_TEMP/watch-test/node_modules/.bin:$PATH"
           tsc --version
-          python3 watch/tests/run_protocol_tests.py
+          python3 watchmusic/tests/run_protocol_tests.py

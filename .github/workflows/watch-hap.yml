@@ -3,7 +3,7 @@ on:
   push:
     branches: [dev/watch-music]
     paths:
-      - 'watch/**'
+      - 'watchmusic/**'
       - '.github/workflows/watch-hap.yml'
   workflow_dispatch:
 permissions:
@@ -64,13 +64,13 @@ jobs:
           echo "DEVECO_CLI_HOME=$RUNNER_TEMP/deveco/command-line-tools" >> "$GITHUB_ENV"
       - name: Compile unsigned HAP
         shell: bash
-        run: bash watch/ci/build-hap.sh
+        run: bash watchmusic/ci/build-hap.sh
       - name: Upload unsigned HAP and checksum
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
           name: Watch6Bridge-Music-unsigned-${{ github.sha }}
           path: |
-            watch/build/ci-hap/Watch6Bridge-Music-unsigned.hap
-            watch/build/ci-hap/SHA256SUMS.txt
+            watchmusic/build/ci-hap/Watch6Bridge-Music-unsigned.hap
+            watchmusic/build/ci-hap/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7

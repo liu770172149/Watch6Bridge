@@ -3,7 +3,7 @@
 当前工作线：HUAWEI WATCH 6 独立音乐播放器。仅支持 Jellyfin 和群晖 Audio Station（DSM 7.1.1-42962 / Audio Station 7.0.3）；Navidrome / OpenSubsonic 接入计划已取消。Android 伴侣与实时活动功能暂停，不需要手机通信。
 
 - [音乐开发计划](doc/WATCH_MUSIC_PLAN.md)
-- [手表工程](watch/README.md)
+- [手表工程](watchmusic/README.md)
 - [HAP 构建预研](doc/WATCH_HAP_BUILD.md)
 - [开发进度](doc/PROGRESS.md)
 - [FinTune 参考源码](code/fintune/README.md)（原始快照不变）
