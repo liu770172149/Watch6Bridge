@@ -1,5 +1,7 @@
 # WATCH 6 腕上极简控制台（NAS 轻量网关方案）详细设计计划
 
+> 历史总体构想：2026-12-22 V1 范围已收敛为飞牛 fnOS 原生 FPK、唯一公网 HTTPS、无 Docker 控制。执行以 [V1 计划](WATCH_HOMEASS_V1_PLAN.md) 为准；本文件不作为当前开发需求。
+
 本方案面向 **HUAWEI WATCH 6（HarmonyOS API 26 / ArkTS）**，通过在 NAS 上部署一个轻量自建网关（`watch-gateway`），统一聚合 **Home Assistant（HA）** 与 **局域网/本机服务器控制能力**，以声明式接口（Server-Driven UI）驱动手表端极简面板。
 
 ## 1. 设计目标与工程复用

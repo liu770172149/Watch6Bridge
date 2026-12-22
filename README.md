@@ -4,7 +4,7 @@
 
 - [音乐开发计划](doc/WATCH_MUSIC_PLAN.md)
 - [音乐手表工程（watchmusic）](watchmusic/README.md)
-- [腕上控制台网关设计（watchhomeass，尚未实现）](watchhomeass/watch6_control_gateway_plan.md)
+- [腕上控制台 V1（飞牛 fnOS / 公网 HTTPS，尚未实现）](watchhomeass/WATCH_HOMEASS_V1_PLAN.md)
 - [HAP 构建预研](doc/WATCH_HAP_BUILD.md)
 - [开发进度](doc/PROGRESS.md)
 - [FinTune 参考源码](code/fintune/README.md)（原始快照不变）
