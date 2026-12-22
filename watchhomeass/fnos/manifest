@@ -1,5 +1,5 @@
 appname=Watch6Gateway
-version=0.1.0-dev
+version=0.1.0-1
 display_name=WATCH 6 Gateway
 desc=WATCH 6 HTTPS home-control gateway
 source=thirdparty

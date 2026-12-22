@@ -233,7 +233,7 @@ stateDiagram-v2
   - 若配置 `probe_addr`（校验为固定 `IPv4:port`），发起 500ms `net.DialTimeout("tcp", ...)` 返回 `reachable`/`unknown`（端口不通不能断言关机）；未配置则仅支持发包不报在线态。
 
 #### fnOS 原生 FPK 封装 (`watchhomeass/fnos/`)
-- `manifest`：`appname = Watch6Gateway`、`version = 0.1.0-dev`、`platform = x86`、第三方原生应用、无 Docker 依赖。
+- `manifest`：`appname = Watch6Gateway`、`version = 0.1.0-1`（FPK 版本修订号必须为数字）、`platform = x86`、第三方原生应用、无 Docker 依赖。
 - `config/privilege`：`defaults.run-as = package`（非 root 运行），最小权限，不加入 `docker` 组。
 - `cmd/main`：幂等 `start`/`stop`/`status`；全部路径使用 `$TRIM_APPDEST`、`$TRIM_PKGETC`、`$TRIM_PKGVAR`、`$TRIM_PKGTMP`；通过 PID + `/proc/<pid>/cmdline` 防旧 PID 误判；启动轮询 `admin.sock /admin/status` 确认就绪；停止 `SIGTERM` 最多等 8s 优雅释放监听与 SQLite。
 - `cmd/install_init`, `upgrade_init`, `uninstall_init`：初始化 `0700` 目录与 `0600` Token 文件说明；升级保留 `$TRIM_PKGETC` 与 `$TRIM_PKGVAR/watch-gateway.db`；卸载默认保留用户数据。

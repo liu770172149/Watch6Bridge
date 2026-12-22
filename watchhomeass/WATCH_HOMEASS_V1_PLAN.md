@@ -18,7 +18,7 @@
 
 V1 不开发：局域网直连、私网 HTTP、LAN/WAN 自动回退/借网、Docker 查询/启动/停止/重启/容器操作、任意 Shell/脚本、NAS 重启/关机、门锁/安防/其他高影响控制、自动化常驻推送、手机通讯、公开任意 HA 服务；高风险动作类型仅保留协议扩展位并默认拒绝，不显示可执行入口。禁止直接调用或挂载 Docker Socket，不申请 Docker 用户组权限。
 
-首版目标：网关 `0.1.0-dev`（FPK）、手表 `0.1.0-dev`（versionCode 1，独立包名建议 `io.github.liu770172149.watchhomeass`）；真机通过后才标记首版完成。
+首版目标：网关 `0.1.0-1`（开发调试 FPK，符合 fnpack 数字修订号要求）、手表 `0.1.0-dev`（versionCode 1，独立包名建议 `io.github.liu770172149.watchhomeass`）；真机通过后才标记首版完成。
 
 ## 2. 架构与部署
 
