@@ -1,0 +1,315 @@
+# WATCH 6 腕上控制台 V1 细化实施计划
+
+> 日期：2026-12-22。状态：细化设计待执行；配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本文件覆盖 M0–M3 的工程落地方案，当前未实现代码、未在本地编译。
+
+## 1. 目标与已锁定决策
+
+以 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md) 为唯一执行基线，本计划将 V1 的四个阶段（**M0 协议与网关底座 → M1 fnOS 原生 FPK 与 HA/Sysinfo/WOL → M2 手表端 API 26 主流程 → M3 实机验收**）细化为可直接落地的工程蓝图。
+
+| 决策项 | 已确认方案 |
+|---|---|
+| 目标架构与拓扑 | 飞牛 fnOS 为 `x86_64`（`linux/amd64`），反代与 HA 同局域网；优先构建 `linux/amd64` FPK |
+| 反向代理边界 | 由用户现有 **Lucky** 负责公网 HTTPS 与证书；网关不接管反代，默认监听 `127.0.0.1:8765` 并支持 `trusted_proxies` 解析客户端 IP 限流 |
+| 数据库驱动 | 纯 Go `modernc.org/sqlite`（零 CGO、WAL 模式、事务版本迁移），避免 fnOS glibc 差异 |
+| 本机管理与热重载 | 单二进制 `watch-gateway`（`serve` + `admin` 子命令）+ `$TRIM_PKGVAR/admin.sock`（`0600`）；热重载先全量校验，失败保留旧配置，成功原子切换并自动递增 `revision` |
+| WOL 在线探测 | 可选固定 `ip:port` 纯 TCP 探测（500ms 超时），零特权需求；未配置 `probe_addr` 时仅发魔术包 |
+| HA 动作核对策略 | 同步短窗回查（2s 内最多 3 次 `/api/states/{entity_id}`）；已到位返回 `200 succeeded`，未到位返回 `202 pending` 并后台延展至 6s 截断为 `unknown` |
+| 手表 `low` 风险交互 | 新鲜态（`<30s`）单击直发目标开/关（携带 `expectedState`，无二次弹窗）；陈旧态（`>=30s`）或 `409` 冲突后单击先刷新再确认 |
+| 手表圆屏分组布局 | 单页分组 `ArcList`（顶部状态与刷新 + 分组标题与卡片 + 底部设置入口），表冠仅滚动 |
+| 公网 URL 校验与输入 | 允许 `https://host[:port]`（兼容 Lucky 自定义端口）；严格禁止 HTTP、userinfo 凭据、路径/查询串及重定向；配对页默认预填 `https://` |
+| 网关 CI 与 FPK 打包 | 始终执行 Go 测试/竞态检查/amd64 编译/FPK 结构校验；配置 `FNPACK_URL` + `FNPACK_SHA256` Secret 时自动调用 `fnpack` 产出 `.fpk`，未配置时输出 staging 包与提示 |
+| 编译约束 | 不在当前本机环境编译；全部代码编译与自动化测试均由 GitHub Actions Linux Runner 或目标环境执行 |
+
+---
+
+## 2. 安全边界与人工前置项
+
+### Lucky 反向代理最小暴露清单（实施 M3 前由用户在 Lucky 中配置）
+1. 仅放行 `/watch/v1/` 前缀下的白名单方法与路径（`GET /watch/v1/health`、`POST|DELETE /watch/v1/pair`、`GET /watch/v1/dashboard`、`POST /watch/v1/actions/*`、`GET /watch/v1/operations/*`），其余路径一律返回 `404` 或 `403`。
+2. 禁止反代暴露 fnOS 管理端口、HA 管理接口、或未授权静态路径；转发时透传 `X-Forwarded-For` 并确保后端仅指向 `http://127.0.0.1:8765`（同机）。
+3. 使用可信 CA 签发证书（如 Let's Encrypt / ZeroSSL），不要启用自签名证书。
+
+### 仓库隔离与提交纪律
+- 本工作线仅操作 `watchhomeass/` 及 `.github/workflows/watchhomeass-*.yml`，**严禁**修改 `watchmusic/`、`android/`、`code/fintune/` 及既有音乐 CI。
+- 公开仓库严禁入库真实域名、Lucky 配置截图、HA Token、设备 Token、SQLite 文件及签名证书。
+- 本地可能开启透明加密：提交前须逐文件校验 UTF-8 可读性与 Git 暂存区对象一致性（遵循 [AGENTS.md](../AGENTS.md)）。
+
+---
+
+## 3. 总体架构与状态机
+
+### 系统拓扑
+
+```mermaid
+flowchart LR
+  W["WATCH 6 (API 26 ArkTS)"] -->|"HTTPS https://host[:port]/watch/v1/*"| L["Lucky 反向代理 (TLS / 路径限制 / XFF)"]
+  L -->|"127.0.0.1:8765"| G["fnOS 原生 watch-gateway (Go)"]
+  G -->|"REST Bearer (专用低权限账号)"| HA["Home Assistant"]
+  G -->|"/proc + statfs (只读)"| SYS["fnOS 系统指标"]
+  G -->|"UDP:9 魔术包 / 可选 TCP:500ms"| LAN["固定 WOL 目标主机"]
+  G -->|"WAL 事务"| DB["SQLite (设备/配对/幂等/审计)"]
+  CLI["fnOS 管理员 CLI (watch-gateway admin)"] -->|"$TRIM_PKGVAR/admin.sock (0600)"| G
+```
+
+### 动作执行与弱网恢复状态机
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: POST /actions (SQLite 事务落库 + 指纹锁定)
+  pending --> succeeded: HA 短窗/后台回查匹配 desiredState\n或 WOL/Scene 上游受理确认
+  pending --> failed: 上游明确拒绝(4xx) / 参数非法 / 网络发包失败
+  pending --> unknown: 回查超 6s 未收敛 / 上游 5xx 超时 /\n网关进程重启时自动清理未决态
+  succeeded --> [*]
+  failed --> [*]
+  unknown --> [*]
+```
+
+---
+
+## 4. 分模块详细设计
+
+### 4.1 M0 — Go 网关底座、协议与 SQLite 存储 (`watchhomeass/gateway/`)
+
+#### 模块与文件清单
+- `watchhomeass/gateway/go.mod` & `go.sum`
+  - Module: `watchhomeass/gateway`（Go `1.23+`）。
+  - 锁定依赖：`modernc.org/sqlite`、`gopkg.in/yaml.v3`、`github.com/google/uuid`（其余优先标准库 `net/http`、`crypto/rand`、`crypto/sha256`、`log/slog`）。
+- `watchhomeass/gateway/cmd/watch-gateway/main.go`
+  - 单二进制入口，支持两个顶层子命令：
+    - `watch-gateway serve --config <path> --data-dir <dir> --socket <path>`
+    - `watch-gateway admin <pair-create|devices|revoke|reload|config-check|status> [--socket <path>] [--config <path>]`
+  - 优雅关闭：监听 `SIGINT`/`SIGTERM`，停止接受新请求、等待在途 HTTP 与后台核对协程在 5s 内收尾，安全关闭 SQLite 并清理 `admin.sock`。
+- `watchhomeass/gateway/internal/config/config.go` & `validate.go`
+  - 严格 YAML 解码（`KnownFields(true)` 拒绝未知字段防止拼写静默失效）。
+  - 配置结构示例（虚构占位数据）：
+    ```yaml
+    schema_version: 1
+    server:
+      listen: "127.0.0.1:8765"        # 非 loopback 必须同时提供 tls_cert & tls_key
+      tls_cert: ""
+      tls_key: ""
+      trusted_proxies: ["127.0.0.1/32", "::1/128"]
+      pair_code_ttl_sec: 120          # 允许区间 [30, 300]
+      idempotency_ttl_sec: 86400      # 最低 86400
+      stale_after_sec: 30             # 允许区间 [10, 300]
+      dashboard_timeout_ms: 3000
+      item_timeout_ms: 1500
+    ha:
+      base_url: "https://ha.example.invalid"
+      token_file: "ha-token"          # 相对 $TRIM_PKGETC 解析，启动时拒绝 world-readable 文件
+    groups:
+      - id: "home"
+        title: "常用家居"
+        items:
+          - id: "study_light"
+            type: "ha_switch"         # 枚举: ha_switch | ha_scene | ha_state | metric_readonly | wol
+            entity_id: "light.study"  # ha_switch 仅允许 light.* / switch.*
+            risk: "low"               # 枚举: readonly | low | medium（high 保留但验证拒绝）
+            title: "书房灯"
+            icon: "light"             # 有限图标枚举: light|switch|scene|temp|humidity|sensor|cpu|mem|disk|server|power
+          - id: "nas_vol1"
+            type: "metric_readonly"
+            provider: "disk_usage"    # 枚举: cpu_percent | mem_percent | disk_usage | gateway_status
+            mount_path: "/vol1"       # 仅 disk_usage 需要，禁止相对路径与 ..
+            risk: "readonly"
+            title: "存储卷1"
+            icon: "disk"
+          - id: "wol_pc"
+            type: "wol"
+            mac: "AA:BB:CC:DD:EE:FF"
+            broadcast: "192.0.2.255"  # 固定 IPv4 广播地址
+            probe_addr: "192.0.2.10:3389" # 可选，仅允许固定 IPv4:port（禁止域名防 SSRF/DNS rebinding）
+            risk: "medium"            # WOL 强制至少 medium
+            title: "唤醒电脑"
+            icon: "power"
+    ```
+  - 强校验规则：
+    - 全局上限：最多 16 个 group、总计最多 64 个 item；`id` 匹配 `^[a-z0-9][a-z0-9_-]{0,47}$` 且全局唯一；`title` ≤ 24 rune。
+    - 风险与类型强绑定：`ha_state`/`metric_readonly` 必须为 `readonly`；`wol` 必须为 `medium`；`ha_scene` 仅允许 `low` 或 `medium`（默认推荐 `medium`）；`ha_switch` 仅允许 `low` 或 `medium`；任何 `high` 或未知 `type` 直接拒绝加载。
+    - `ha_switch` 仅允许 `light.` 或 `switch.` 前缀；`ha_scene` 仅允许 `scene.` 前缀；`ha_state` 仅允许 `sensor.`、`binary_sensor.`、`light.`、`switch.` 前缀。
+    - 计算规范化配置内容 SHA-256 哈希（`config_hash`），仅当校验通过且哈希变化时递增 SQLite 中的 `revision`。
+
+#### SQLite 数据模型 (`watchhomeass/gateway/internal/store/`)
+- 启用 `PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;`；库文件权限 `0600`，目录 `0700`。
+- 版本化事务迁移表结构：
+  ```sql
+  CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  -- 固定写入: gateway_id (UUIDv4), config_revision (递增整数), config_hash (上次生效配置 SHA256), schema_version
+
+  CREATE TABLE IF NOT EXISTS pair_codes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash    TEXT NOT NULL UNIQUE,   -- SHA256(6位数字码 + server_pepper)
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    locked       INTEGER NOT NULL DEFAULT 0,
+    consumed_at  INTEGER,
+    consumed_by  TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS devices (
+    device_id    TEXT PRIMARY KEY,       -- 客户端随机生成的 UUID
+    device_name  TEXT NOT NULL,          -- 限长脱敏名称，如 "WATCH 6"
+    token_hash   TEXT NOT NULL UNIQUE,   -- SHA256(256-bit token)
+    created_at   INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    revoked_at   INTEGER                 -- 非空即已吊销
+  );
+
+  CREATE TABLE IF NOT EXISTS operations (
+    device_id           TEXT NOT NULL,
+    request_id          TEXT NOT NULL,   -- 客户端 UUIDv4 (X-Request-Id)
+    action_id           TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL,   -- SHA256(canonical action_id + revision + expectedState + desiredState)
+    status              TEXT NOT NULL,   -- pending | succeeded | failed | unknown
+    http_status         INTEGER NOT NULL,
+    result_json         TEXT NOT NULL,   -- 脱敏结果快照
+    created_at          INTEGER NOT NULL,
+    updated_at          INTEGER NOT NULL,
+    expires_at          INTEGER NOT NULL,
+    PRIMARY KEY (device_id, request_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_operations_expires ON operations(expires_at);
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         INTEGER NOT NULL,
+    actor      TEXT NOT NULL,            -- device:<id> 或 admin:local
+    event      TEXT NOT NULL,            -- pair_created|pair_ok|pair_fail|device_revoked|action_exec|config_reload
+    target     TEXT NOT NULL,
+    outcome    TEXT NOT NULL,
+    detail     TEXT NOT NULL             -- 严格脱敏，禁止记录 token/pair_code/HA token
+  );
+  ```
+- **启动恢复事务**：每次 `serve` 启动监听前执行 `UPDATE operations SET status='unknown', http_status=200, updated_at=?, result_json=... WHERE status='pending'`，防止重启后自动重放未决动作。
+
+#### 限流与 `/watch/v1` HTTP 契约 (`internal/ratelimit/` & `internal/api/`)
+- 限流维度：
+  - `/watch/v1/pair`：全局（10 次/分钟）、来源 IP（5 次/分钟，严格校验 `trusted_proxies` 后提取最右非受信 `X-Forwarded-For`）、有效配对码（累计失败 5 次即数据库原子置 `locked=1`，无法靠更换 `deviceId` 绕过）。
+  - `/watch/v1/health`：全局 + 来源 IP 限流（30 次/分钟/IP）。
+  - 已认证接口：按 `device_id` 限流。
+- 统一约束：请求体硬上限 `<= 16 KiB`；响应统一包含 `schemaVersion: 1`、`gatewayId`、`serverTime`（RFC3339 UTC）；拒绝未声明方法。
+- 接口定义：
+  1. `GET /watch/v1/health`：匿名 + 限流，返回最小健康信息，不泄露主机/HA 详情。
+  2. `POST /watch/v1/pair`：请求 `{"pairCode":"123456","deviceId":"<uuid>","deviceName":"WATCH 6"}`；SQLite `BEGIN IMMEDIATE` 事务内原子消费，返回 256-bit `crypto/rand` 设备 Token 与当前 `revision`（库内仅存 SHA-256 哈希）。
+  3. `DELETE /watch/v1/pair`：Bearer 认证，将当前设备 `revoked_at` 置位并写审计日志。
+  4. `GET /watch/v1/dashboard`：Bearer 认证；在 `dashboard_timeout_ms`（3s）内有界并发（并发度 4）拉取各 provider；单项超时仅该项 `available: false`，返回 `revision`、`staleAfterSec`、`updatedAt`、`groups[]`。
+  5. `POST /watch/v1/actions/{action_id}`：Bearer 认证；必填 `X-Request-Id`（UUIDv4）；请求体 `ha_switch` 传 `{"revision":7,"expectedState":"off","desiredState":"on"}`，`ha_scene`/`wol` 传 `{"revision":7}`。
+     - 事务内查 `operations(device_id, request_id)`：同指纹原样返回已有状态，异指纹返回 `409 (idempotency_conflict)`。
+     - 校验 `action_id` 白名单与风险等级（非 `readonly`/`high`，否则 `403`）。
+     - 校验 `revision` 一致（否则 `409 revision_mismatch`）；`ha_switch` 核对当前状态匹配 `expectedState`（否则 `409 state_mismatch` 并附带最新状态）。
+     - 先落库 `pending` 再释放 DB 事务执行上游：
+       - `ha_switch`：调用 `light|switch/turn_on|off` 后，在 2s 短窗内按 300ms → 700ms → 1000ms 回查 `/api/states/{entity_id}`；匹配即落库 `succeeded` 返回 `200`；未匹配返回 `202 pending`，后台协程继续核对至 6s 超时落库 `unknown`。
+       - `ha_scene`：调用 `scene/turn_on` 获 HTTP 200 受理后落库 `succeeded`（`message: "请求已发送"`）返回 `200`。
+       - `wol`：发 UDP 魔术包成功后落库 `succeeded`（`message: "请求已发送"`）返回 `200`。
+  6. `GET /watch/v1/operations/{request_id}`：Bearer 认证；仅允许查询本设备操作（查他人返回 `404`）。
+- **本地管理接口 (`admin.sock`, `0600`)**：仅监听 Unix Domain Socket，提供 `/admin/pair-codes`、`/admin/devices`、`/admin/devices/{id}/revoke`、`/admin/reload`、`/admin/status`，公网完全不可达。
+
+---
+
+### 4.2 M1 — 业务 Providers 与飞牛 fnOS 原生 FPK
+
+#### 业务 Providers (`watchhomeass/gateway/internal/providers/`)
+- `ha/client.go`：
+  - 固定管理员配置的 `ha.base_url` 与 `token_file`，禁用重定向（`CheckRedirect` 报错），不跳过 TLS 校验。
+  - 隔离错误码：HA 返回 `401/403` 时记脱敏审计并向上返回 `502 (upstream_auth_error)`，绝不向手表透传 `401`。
+  - 仅封装 `GET /api/states/{entity_id}`、`POST /api/services/{light|switch}/{turn_on|turn_off}`、`POST /api/services/scene/turn_on`。
+- `sysinfo/linux.go`：
+  - 纯只读采集，零外部命令、零目录遍历、零 Docker 调用：
+    - `cpu_percent`：`/proc/stat` 快照差值（首次 150ms 采样）。
+    - `mem_percent`：`/proc/meminfo` 的 `(MemTotal - MemAvailable) / MemTotal`。
+    - `disk_usage`：对 YAML 显式声明的 `mount_path` 调用 `unix.Statfs`，路径不可读返回 `available: false`。
+    - `gateway_status`：网关运行时间、已授权设备数与当前 `revision`。
+- `wol/wol.go`：
+  - 发送 102 字节 UDP 魔术包（`6×0xFF + 16×MAC`）至固定 `broadcast:9`。
+  - 若配置 `probe_addr`（校验为固定 `IPv4:port`），发起 500ms `net.DialTimeout("tcp", ...)` 返回 `online`/`offline`；未配置则仅支持发包不报在线态。
+
+#### fnOS 原生 FPK 封装 (`watchhomeass/fnos/`)
+- `manifest`：`appname = Watch6Gateway`、`version = 0.1.0-dev`、`platform = x86`、第三方原生应用、无 Docker 依赖。
+- `config/privilege`：`defaults.run-as = package`（非 root 运行），最小权限，不加入 `docker` 组。
+- `cmd/main`：幂等 `start`/`stop`/`status`；全部路径使用 `$TRIM_APPDEST`、`$TRIM_PKGETC`、`$TRIM_PKGVAR`、`$TRIM_PKGTMP`；通过 PID + `/proc/<pid>/cmdline` 防旧 PID 误判；启动轮询 `admin.sock /admin/status` 确认就绪；停止 `SIGTERM` 最多等 8s 优雅释放监听与 SQLite。
+- `cmd/install_init`, `upgrade_init`, `uninstall_init`：初始化 `0700` 目录与 `0600` Token 文件说明；升级保留 `$TRIM_PKGETC` 与 `$TRIM_PKGVAR/watch-gateway.db`；卸载默认保留用户数据。
+- `bin/watch-gateway-admin`：管理员 SSH 便捷封装脚本（自动传入 `$TRIM_PKGVAR/admin.sock` 与 `$TRIM_PKGETC/config.yaml`）。
+- `scripts/validate-fpk-layout.sh` & `build-fpk.sh`：静态检查脚本权限、禁止 `docker`/`root`/硬编码路径，并在 `fnpack` 可用时构建 `.fpk`。
+
+---
+
+### 4.3 M2 — 手表端独立应用 (`watchhomeass/watch/`)
+
+参照 `watchmusic/` 已在 WATCH 6 API 26 验证通过的工程范式，独立构建，零共享状态与包名。
+
+#### 工程与最小权限
+- `AppScope/app.json5`：`bundleName: "io.github.liu770172149.watchhomeass"`，`versionCode: 1`，`versionName: "0.1.0-dev"`。
+- `build-profile.json5.example`：对齐 `compatibleSdkVersion: "26.0.0"`、`targetSdkVersion: "26.0.0"`、`compileSdkVersion: "26.0.1"`、`runtimeOS: "HarmonyOS"`。
+- `entry/src/main/module.json5`：`deviceTypes: ["wearable"]`，仅声明 `ohos.permission.INTERNET`、`ohos.permission.GET_NETWORK_INFO`、按需 `ohos.permission.VIBRATE`；**严禁**声明 `KEEP_BACKGROUND_RUNNING` 或音频后台模式。
+
+#### 纯 TypeScript 便携协议与状态机层 (`entry/src/main/ets/protocol/`)
+- `ServerUrl.ts`：严格校验 `https://host[:port]`（允许 Lucky 自定义端口 `1..65535`，拒绝 `http://`、`userinfo@`、路径、查询串、片段与空白字符）。
+- `Models.ts` & `Parser.ts`：响应解析与防御性校验，未知可选字段容错，未知 `type` 或 `risk === 'high'` 自动过滤隐藏。
+- `StateMachine.ts`：
+  - 陈旧态判定（`>= staleAfterSec * 1000`）。
+  - 异步代际令牌（`generation`）：退后台/切页/重配对/并发刷新时递增代际，丢弃过期回调。
+  - 动作幂等与恢复：每次确认生成唯一 UUIDv4 `requestId` 写入 `PendingOpStore`（Preferences 持久化）；POST 超时或切后台返回后走 `GET /operations/{requestId}` 有限查询（最多 3 次，间隔 1.5s），绝不自动重发 POST。
+  - `401` 仅在明确来自当前网关且匹配 `serverUrl + gatewayId` 时清本地凭据；网络错误/`502`/`504` 不清登录；`409` 立即标陈旧并刷新 `dashboard`。
+
+#### ArkTS 平台适配与圆屏 UI (`entry/src/main/ets/`)
+- `common/CredentialStore.ets`：使用 `@kit.AssetStoreKit` 独立别名 `watchhomeass-cred-v1` 存储 `{ serverUrl, gatewayId, deviceId, deviceToken }`，用后清零 `Uint8Array`，严格按 `serverUrl` 隔离凭据。
+- `common/GatewayClient.ets`：使用 `@kit.NetworkKit`（`http.createHttp()`），强制 `maxRedirects: 0`、`usingCache: false`、`connectTimeout: 5000`、`readTimeout: 5000`；退后台或切页统一 `destroy()` 取消在途请求与定时器；读请求最多重试 1 次，写请求严禁自动重试。
+- `common/Haptics.ets`：按需单次轻震（`@kit.SensorServiceKit`），不支持则静默降级。
+- `pages/PairPage.ets`：默认预填 `https://` 地址输入 + 6 位数字配对码输入；区分地址格式错误、证书/网络失败、配对码错误或锁定。
+- `pages/DashboardPage.ets`：单页分组 `ArcList` + `.onDigitalCrown` 仅滚动不触发设备动作；顶部状态头（更新时间、陈旧提示、网络状态、手动刷新）；`readonly` 不可点、`low` 新鲜单击直发/陈旧先刷新、`medium` 800ms 长按进度条（滑出/松手/失焦/熄屏/退后台立即取消）；底部进入 `SettingsPage`（展示脱敏地址/实例信息、解绑调用 `DELETE /watch/v1/pair`）。
+- `ci/build-hap.sh`：复用 Hvigor `6.26.22`（CLI `26.0.1.450`）编译流程，产出 `watchhomeass/watch/build/ci-hap/WatchHomeAss-unsigned.hap` 与 `SHA256SUMS.txt`。
+
+---
+
+### 4.4 独立测试与双 CI 工作流 (`watchhomeass/tests/` & `.github/workflows/`)
+
+- `watchhomeass/tests/run_watch_protocol_tests.py` + `*.test.cjs`：使用 TypeScript 5.8.3 + Node 编译并回归测试 `protocol/*.ts` 全部边界用例。
+- `.github/workflows/watchhomeass-gateway.yml`：仅触发 `main` 上 `watchhomeass/gateway/**`、`watchhomeass/fnos/**` 或本 workflow 变更；执行 `go vet`、`go test -race`、`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build`、FPK 目录静态校验；配置了 `FNPACK_URL` + `FNPACK_SHA256` Secret 时自动构建 `.fpk` Artifact，否则输出 staging `.tar.gz` 与提示。
+- `.github/workflows/watchhomeass-hap.yml`：仅触发 `main` 上 `watchhomeass/watch/**`、`watchhomeass/tests/**` 或本 workflow 变更；先跑便携协议测试，再复用 `DEVECO_CLI_URL` / `DEVECO_CLI_SHA256` 编译未签名 HAP。
+
+---
+
+## 5. 验证与验收计划
+
+### 5.1 自动化测试（CI / Linux 环境执行，不在本机编译）
+
+1. **M0 网关核心与安全负例**（`go vet ./... && go test -race -v ./...`）：
+   - 配对码过期、单次重放、5 次失败锁定、换 `deviceId` 无法绕过限流与锁定。
+   - 错误/已吊销 Token 返回 `401`；未知或 `readonly`/`high` 动作返回 `403`。
+   - 同一 `X-Request-Id` 10 并发重发仅执行 1 次上游调用；同 ID 异参返回 `409`。
+   - `revision` 不匹配 / `expectedState` 不匹配返回 `409` 且不调用上游。
+   - 模拟进程重启：遗留 `pending` 操作启动立刻转为 `unknown`，不再下发。
+   - 配置热重载：非法 YAML / 越权实体 / 非 loopback 无 TLS 拒绝并保留旧配置与旧 `revision`；合法变更原子切换并递增 `revision`。
+   - 上游 HA `401` 转 `502`（不误发 `401`）；HA 重定向被拒绝；审计日志脱敏断言。
+2. **M1 Provider 与 FPK 校验**：
+   - Mock HA 测试 `ha_switch` 同步短窗确认、超时转 `202 pending` 异步收敛与 6s `unknown` 截断；HA 断连时 `sysinfo`/`wol` 仍正常返回。
+   - `wol` 102 字节魔术包与固定 `probe_addr` 本地回环 TCP 探测单测。
+   - `bash watchhomeass/fnos/scripts/validate-fpk-layout.sh` 通过。
+3. **M2 手表端协议与 HAP 构建**：
+   - `python3 watchhomeass/tests/run_watch_protocol_tests.py` 全量通过。
+   - `bash watchhomeass/watch/ci/build-hap.sh` 编译通过且 `unzip -tq` 完整。
+
+### 5.2 M3 实机验收清单（与基线逐条对齐）
+
+- [ ] **fnOS FPK 生命周期**：在真实 x86_64 fnOS 完成安装、启动、停止、重启、覆盖升级；核实非 root 包用户、`$TRIM_PKGETC` / `$TRIM_PKGVAR` 持久化与零 Docker 依赖。
+- [ ] **Lucky 公网 HTTPS 边界**：验证真实域名（含自定义端口，如适用）有效证书访问；HTTP、失效证书、跨域重定向失败；公网无法访问非 `/watch/v1/` 路径与管理通道。
+- [ ] **WATCH 6 配对与凭据隔离**：首次配对、无效/过期/锁定码失败、退出/管理员撤销、重启免登录、切换域名不串凭据。
+- [ ] **HA 真实控制与隔离**：真实灯开/关核对状态、场景触发、温湿度与 NAS 指标显示；HA 断连仅相关项 `unavailable`。
+- [ ] **WOL 固定目标**：长按 800ms 唤醒并显示“请求已发送”；`probe_addr` 在线/离线只读探测准确。
+- [ ] **并发与故障幂等**：并发重发、响应丢失、网关重启、`revision` 冲突均不产生盲目重复执行。
+- [ ] **圆屏与低功耗**：表冠仅滚动不误触；长按滑出/松手/熄屏取消；30s 陈旧态禁止直发；前后台切换无遗留请求或定时器。
+- [ ] **多网络实测**：家用 Wi-Fi 与外部网络通过同一公网 HTTPS 域名使用；eSIM 开通后关闭 Wi-Fi 单独验收并记录延迟/失败率/空闲功耗（未开通则标注未验收）。
+- [ ] **代码审查与归档**：按 [AGENTS.md](../AGENTS.md) 逐文件独立代码审查，无 P0、无凭证泄露，归档 FPK/HAP SHA-256 与基线 SHA。
+
+---
+
+## 6. 分阶段推进顺序
+
+1. **Stage M0**：落地 `watchhomeass/gateway/` 核心底座、SQLite 迁移、YAML 校验、配对/认证/限流/幂等、Unix Socket 管理 CLI、负例单测与 `watchhomeass-gateway.yml` 初始版。
+2. **Stage M1**：补齐 HA / Linux Sysinfo / WOL（含 TCP 探测）Providers，落地 `watchhomeass/fnos/` 原生 FPK 封装、静态校验脚本与 CI `fnpack` 集成。
+3. **Stage M2**：落地 `watchhomeass/watch/` API 26 工程、`watchhomeass/tests/` 便携协议测试与 `watchhomeass-hap.yml`。
+4. **Stage M3**：结合真实 fnOS + Lucky + HA + WATCH 6 环境逐项完成实机验收与归档。
