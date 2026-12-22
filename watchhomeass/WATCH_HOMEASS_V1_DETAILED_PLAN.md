@@ -1,6 +1,6 @@
 # WATCH 6 腕上控制台 V1 细化实施计划
 
-> 日期：2026-12-22。状态：M0 已通过 GitHub Actions；M1 provider 与原生 FPK 已实现，CI 与实机结果另记；M2–M3 未开展。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
+> 日期：2026-12-22。状态：M0 已通过 GitHub Actions；M1 已实现并通过 GitHub Actions 原生 FPK 构建与 Linux 模拟生命周期，fnOS/HA/WATCH 6 实机验收待确认；M2–M3 未开展。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
 
 
 > **2026-12-22 M0 安全补充（覆盖下文冲突细节）**：Lucky 与飞牛位于同一局域网但不同系统，生产路径为 Lucky → fnOS 指定私网 IP 的 HTTPS 上游，验证证书并限制源 IP，同时通过主机防火墙禁止其他主机直接访问。loopback 明文仅用于本地调试。单设备配对码同一时间仅一个有效，错误尝试计数持久化，5 次失败锁定；设备 Token 默认 90 天有效，可撤销、轮换，重配分配新的服务端 deviceId 并吊销旧 Token。设备显式授权 item ID + 实际能力指纹，修改目标/风险后须由本机管理员重新授权，显示名称改变不要求重新配对。配对码发放和设备授权只经 0600 本机 Unix Socket。服务端以 Token 查到的设备 ID 为准，不信任请求中的 ID。HA 状态前置校验、配置/revision 和吊销、动作发送在有界串行调度下核对；同目标 pending 时拒绝其他请求，已收到旧请求仅查询其结果。后台确认有独立 6s 总预算，不继承客户端取消；客户端超时/重启仅查询原操作 ID，不自动重发。SQLite 使用 WAL、每连接 PRAGMA foreign_keys / busy_timeout / synchronous FULL，并限制单连接/单实例；写入失败不得下发，结果落盘失败保留阻塞/未决记录，重启变 unknown，不盲目重复。V1 不提供真实高风险、Docker、任意脚本操作。M0 provider 为显式 unavailable；真实 HA、Linux 指标及 WOL 留 M1。本地仅编辑和审查源码，不执行编译或自动化测试；GitHub CI 负责。实际 fnOS/Lucky 未部署。
@@ -326,3 +326,12 @@ stateDiagram-v2
 - GitHub Actions [50999540383](https://github.com/liu770172149/Watch6Bridge/actions/runs/50999540383) 通过 go mod verify、格式检查、go vet、go test -race 和 CGO_ENABLED=0 linux/amd64 编译。11 个顶层测试、11 个子测试通过（配置安全、授权、5 次失败锁定、过期/轮换、重复/冲突、后台核对、重启未知与模拟 SQLite 满盘等）。构建程序在 CI 执行 config-check 成功。
 - [M0 Linux amd64 调试二进制](https://github.com/liu770172149/Watch6Bridge/actions/runs/50999540383/artifacts/17522665211) 已下载校验 ZIP 摘要、CRC、ELF 架构和包内 SHA256SUMS；二进制 SHA-256 `b3da96a4d159d422f49a83afa3515fb4d3170b379338a56a40f4d09ed4f8c4c7`。产物不是 FPK，也不是 HAP；真实 provider 显式 unavailable，不可用于控制实机。
 - 尚未验证目标 fnOS 安装/生命周期、Lucky 上游 TLS 信任链、真实 HA/WOL/系统指标、WATCH 6。Lucky 后端应使用证书名称匹配飞牛内网地址对应的 DNS 名称，不能关闭证书校验；无验证支持则停止公网开放，待安全通道确认。下一阶段 M1 补齐 provider 和原生 FPK（不改音乐工程）。
+
+
+## 8. M1 实施记录（2026-12-22）
+
+- [2f785ea](https://github.com/liu770172149/Watch6Bridge/commit/2f785eaab469678b4b7de487d1034c23bc920c1c) 接入真实 HA HTTPS、CPU/内存/存储卷只读采集、固定目标 WOL 及非 root 原生 FPK 生命周期。HA Token 文件限制 0600、不跟随符号链接，拒绝重定向及非白名单动作；上游 401/403 返回 502，不误注销手表。CPU/内存和在线探测的结果不冒充物理设备完成。
+- 初次 [CI 51001929343](https://github.com/liu770172149/Watch6Bridge/actions/runs/51001929343) Go vet、31 项测试（20 顶层 + 11 子测试）、编译、模拟安装启动停止升级均通过；fnpack 1.3.4 明确拒绝 0.1.0-dev 的非数字修订号。[ffd825d](https://github.com/liu770172149/Watch6Bridge/commit/ffd825dd07f7871d673c4b8d1dc67881a427482f) 将 FPK 版本改为 0.1.0-1，HAP 计划 0.1.0-dev 不变。
+- [CI 51002393548](https://github.com/liu770172149/Watch6Bridge/actions/runs/51002393548): 格式、依赖锁定、go vet、31 项测试及 -race、Linux amd64、官方 fnpack 摘要校验、真实二进制在模拟 fnOS 环境配对/只读指标/撤销及安装/启停/重启/升级脚本、FPK 打包均通过。所有编译及自动化测试在 GitHub Actions；没有本地编译。
+- [无签名 x86 FPK](https://github.com/liu770172149/Watch6Bridge/actions/runs/51002393548/artifacts/17522173974)，文件 Watch6Gateway-0.1.0-1-x86-unsigned.fpk，10008124 字节，SHA-256 `e9782a9cebe7cbb38949898eb64f2ffeadb2428641a9ce65bc5b05db02abef75`。下载校验 ZIP 摘要/CRC、FPK 摘要、manifest 版本/架构/包用户、app.tgz MD5、脚本权限，以及内嵌 binary 与独立构建 binary SHA-256 一致（`f07d3aee44c1204f60b9679b2583dc7ea65c6705f04565907ccfb119df4be985`）；无签名，未申请证书。CI 产物 2026-12-29 15:42（UTC+8）到期。
+- 默认仅 loopback 只读监控，HA/WOL 必须管理员显式配置。参见 [fnOS 安装与配置](fnos/README.md)。真实 fnOS 应用中心安装及证书校验、Lucky TLS、实际 HA 和 WOL 均未验证；M2 独立 WATCH 6 HAP 未实现。M1 代码/构建完成，不等于实机验收。

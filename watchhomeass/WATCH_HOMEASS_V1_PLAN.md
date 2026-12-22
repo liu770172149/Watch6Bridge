@@ -1,6 +1,6 @@
 # WATCH 6 腕上控制台 V1（飞牛 fnOS 原生网关 / 公网 HTTPS）
 
-> 日期：2026-12-22。状态：M0 已通过 GitHub Actions；M1 已进入实现与 CI 验证，M2–M3 未实现。本文件为 V1 唯一执行基线。原 [网关总体构想](watch6_control_gateway_plan.md) 仅作历史参考。不得把原文的双路由、局域网 HTTP、群晖及 Docker 控制重新带入 V1。
+> 日期：2026-12-22。状态：M0 已通过 GitHub Actions；M1 已通过 GitHub Actions 原生 FPK 构建及 Linux 模拟生命周期，实机待验收；M2–M3 未实现。本文件为 V1 唯一执行基线。原 [网关总体构想](watch6_control_gateway_plan.md) 仅作历史参考。不得把原文的双路由、局域网 HTTP、群晖及 Docker 控制重新带入 V1。
 
 ## 1. 范围与首版交付
 
@@ -189,4 +189,4 @@ watchhomeass/
 - [华为发送网络请求](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/remote-communication-netsend-arkts/) · [Asset Store](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/asset-store-kit-overview/) · [表冠事件](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/ts-universal-events-crown/)。
 - 未核实用户具体 fnOS 版本、架构、HA 版本、反代拓扑、eSIM 是否开通，以上均为实施前记录项；不要求向仓库提交真实地址或凭证。
 
-**M0 已完成自动化验证；M1 正在验证。** 参见[细化实施记录](WATCH_HOMEASS_V1_DETAILED_PLAN.md#7-m0-实施记录2026-12-22)。已构建 M0 Linux 网关二进制，FPK 结果见实施记录，HAP 尚未构建，未部署或控制任何真实设备。
+**M0/M1 已完成自动化验证，下一阶段 M2。** 参见[细化实施记录](WATCH_HOMEASS_V1_DETAILED_PLAN.md#7-m0-实施记录2026-12-22)。已构建 M0 Linux 网关二进制，M1 [无签名 x86 FPK](https://github.com/liu770172149/Watch6Bridge/actions/runs/51002393548/artifacts/17522173974) 已构建并校验，见[细化实施记录](WATCH_HOMEASS_V1_DETAILED_PLAN.md#8-m1-实施记录2026-12-22)，HAP 尚未构建，未部署或控制任何真实设备。
