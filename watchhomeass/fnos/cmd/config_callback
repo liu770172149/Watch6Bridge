@@ -1,4 +1,4 @@
 #!/bin/bash
-# Configuration changes require a deliberate service restart in fnOS.
+# All service configuration is applied by the administrator Web UI.
 source "$(dirname "$0")/common"
-check_config
+test -f "$POINTER"

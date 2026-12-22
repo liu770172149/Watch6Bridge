@@ -1,4 +1,3 @@
 #!/bin/bash
 source "$(dirname "$0")/common"
-prepare_paths
-check_config
+prepare_storage

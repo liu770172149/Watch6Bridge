@@ -34,6 +34,7 @@ jobs:
           go version
           go mod tidy -diff
           go mod verify
+          node --check cmd/watch-gateway/web/ui.js
           test -z "$(gofmt -l $(find cmd internal -name '*.go' -type f))"
       - name: Run vet and race regression
         run: |
@@ -78,7 +79,7 @@ jobs:
       - name: Upload unsigned fnOS FPK
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:
-          name: WatchHomeAss-M1-fnOS-x86-unsigned-${{ github.sha }}
+          name: WatchHomeAss-M1-UI-fnOS-x86-unsigned-${{ github.sha }}
           path: ${{ runner.temp }}/watchhomeass-fpk/*
           if-no-files-found: error
           retention-days: 7

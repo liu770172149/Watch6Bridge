@@ -1,31 +1,38 @@
 #!/bin/bash
-# Sourced by fnOS lifecycle entry points. Keep app data on fnOS-managed paths.
 set -eu
 umask 077
 : "${TRIM_APPDEST:?missing TRIM_APPDEST}"
 : "${TRIM_PKGETC:?missing TRIM_PKGETC}"
 : "${TRIM_PKGVAR:?missing TRIM_PKGVAR}"
 BIN="$TRIM_APPDEST/bin/watch-gateway"
+POINTER="$TRIM_PKGETC/storage.path"
+LEGACY="$TRIM_PKGVAR/watch-gateway"
+DATA="$LEGACY"
 CFG="$TRIM_PKGETC/config.yaml"
-DATA="$TRIM_PKGVAR/watch-gateway"
+if [[ -f "$POINTER" ]]; then
+  IFS= read -r DATA < "$POINTER"
+  [[ "$DATA" == /* && -n "$DATA" ]] || exit 1
+  CFG="$DATA/config.yaml"
+fi
 SOCK="$DATA/admin.sock"
-PID="$DATA/service.pid"
-LOG="$DATA/service.log"
-LOCK="$DATA/lifecycle.lock"
+UI="$TRIM_APPDEST/app.sock"
+# Runtime bookkeeping remains on the managed volume, even with custom data.
+PID="$LEGACY/service.pid"
+LOG="$LEGACY/service.log"
+LOCK="$LEGACY/lifecycle.lock"
 fail() {
   printf '%s\n' "$1" >&2
   if [[ -n "${TRIM_TEMP_LOGFILE:-}" ]]; then printf '%s\n' "$1" >"$TRIM_TEMP_LOGFILE" || true; fi
   return 1
 }
 prepare_paths() {
-  mkdir -p "$TRIM_PKGETC" "$DATA" || return 1
-  chmod 0700 "$DATA" || return 1
-  if [[ ! -e "$CFG" ]]; then
-    cp "$TRIM_APPDEST/config.default.yaml" "$CFG" || return 1
-    chmod 0600 "$CFG" || return 1
-  fi
+  mkdir -p "$TRIM_PKGETC" "$LEGACY" || return 1
+  chmod 0700 "$LEGACY" || return 1
+}
+prepare_storage() {
+  prepare_paths || return 1
+  "$BIN" storage-prepare --etc "$TRIM_PKGETC" --legacy-data "$LEGACY" --default-config "$TRIM_APPDEST/config.default.yaml" --mode "${wizard_storage_mode:-managed}" --parent "${wizard_storage_path:-}" || { fail "配置目录初始化失败：请选择已有、应用用户可写的私有存储位置，或使用默认应用数据目录。"; return 1; }
 }
 check_config() {
   "$BIN" admin config-check --config "$CFG" --port 8765 >/dev/null 2>&1
 }
-

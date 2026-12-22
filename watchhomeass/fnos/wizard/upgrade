@@ -1,0 +1,33 @@
+[
+  {
+    "stepTitle": "升级：旧版配置与数据存放位置",
+    "items": [
+      {
+        "type": "radio",
+        "field": "wizard_storage_mode",
+        "label": "持久化目录",
+        "initValue": "managed",
+        "options": [
+          {
+            "label": "飞牛应用数据目录（所选存储卷，推荐）",
+            "value": "managed"
+          },
+          {
+            "label": "自定义目录",
+            "value": "custom"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_storage_path",
+        "label": "自定义父目录（如 /vol1/mydata）",
+        "initValue": ""
+      },
+      {
+        "type": "tips",
+        "helpText": "首次从无界面旧版升级时可以迁移到新的私有目录，旧数据保留备份；已配置过持久化位置的版本继续使用原目录，不会在升级时移动。推荐使用默认目录。"
+      }
+    ]
+  }
+]

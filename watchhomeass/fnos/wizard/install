@@ -1,0 +1,21 @@
+[
+  {
+    "stepTitle": "选择配置与数据存放位置",
+    "items": [
+      {
+        "type": "radio", "field": "wizard_storage_mode", "label": "持久化目录",
+        "initValue": "managed",
+        "options": [
+          {"label": "飞牛应用数据目录（所选存储卷，推荐）", "value": "managed"},
+          {"label": "自定义目录", "value": "custom"}
+        ]
+      },
+      {
+        "type": "text", "field": "wizard_storage_path", "label": "自定义父目录（如 /vol1/mydata）", "initValue": ""
+      },
+      {
+        "type": "tips", "helpText": "自定义父目录须已存在并授权应用用户写入；程序会创建独立的 Watch6Gateway 私有子目录，不复制到共享目录根部。配置、证书、Token、配对与数据库均持久保存。选择推荐模式时忽略自定义路径。"
+      }
+    ]
+  }
+]

@@ -335,3 +335,12 @@ stateDiagram-v2
 - [CI 51002393548](https://github.com/liu770172149/Watch6Bridge/actions/runs/51002393548): 格式、依赖锁定、go vet、31 项测试及 -race、Linux amd64、官方 fnpack 摘要校验、真实二进制在模拟 fnOS 环境配对/只读指标/撤销及安装/启停/重启/升级脚本、FPK 打包均通过。所有编译及自动化测试在 GitHub Actions；没有本地编译。
 - [无签名 x86 FPK](https://github.com/liu770172149/Watch6Bridge/actions/runs/51002393548/artifacts/17522173974)，文件 Watch6Gateway-0.1.0-1-x86-unsigned.fpk，10008124 字节，SHA-256 `e9782a9cebe7cbb38949898eb64f2ffeadb2428641a9ce65bc5b05db02abef75`。下载校验 ZIP 摘要/CRC、FPK 摘要、manifest 版本/架构/包用户、app.tgz MD5、脚本权限，以及内嵌 binary 与独立构建 binary SHA-256 一致（`f07d3aee44c1204f60b9679b2583dc7ea65c6705f04565907ccfb119df4be985`）；无签名，未申请证书。CI 产物 2026-12-29 15:42（UTC+8）到期。
 - 默认仅 loopback 只读监控，HA/WOL 必须管理员显式配置。参见 [fnOS 安装与配置](fnos/README.md)。真实 fnOS 应用中心安装及证书校验、Lucky TLS、实际 HA 和 WOL 均未验证；M2 独立 WATCH 6 HAP 未实现。M1 代码/构建完成，不等于实机验收。
+
+## 9. M1 管理界面与持久化目录修订（2026-12-22）
+
+用户已安装旧版 FPK，要求取消日常 SSH 配置，改为飞牛桌面管理界面，安装时选择配置路径并持久化所有网关配置。本阶段保持 M2 手表协议、音乐工程和无 Docker 范围不变。FPK 升级至 0.1.0-2，配置/证书/Token/配对数据库统一持久目录，旧版通过升级迁移且保留源数据。
+
+- fnOS 统一网关管理员专用页面，与手表 HTTPS 端口独立；服务端检查官方管理员 Header 和 CSRF，Socket 不开放给普通本地用户。管理 UI 只通过 NAS 管理入口，不通过 Lucky 公开。
+- 网关监听、Lucky 信任地址、TLS 上传、HA URL/Token/只读连接测试、分组/指标/HA/WOL、配对/设备授权和高级时限均可视化配置；原配置校验、原子保存、重启失败恢复旧配置，敏感内容不回显。
+- 安装/第一次旧版升级向导支持默认所选存储卷或应用用户授权的自定义私有子目录。后续升级不移动持久化目录。具体流程见 [飞牛 FPK 使用说明](fnos/README.md)。
+- CI 负责代码与模拟生命周期/管理 API 测试、独立 FPK 构建；真实飞牛桌面入口与代理 Socket 访问仍需用户安装验收。

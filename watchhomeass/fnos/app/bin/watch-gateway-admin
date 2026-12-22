@@ -1,9 +1,11 @@
 #!/bin/bash
 set -eu
-# In an SSH session, resolve fnOS's stable app links, never an install volume.
 APP="${TRIM_APPDEST:-/var/apps/Watch6Gateway/target}"
 ETC="${TRIM_PKGETC:-/var/apps/Watch6Gateway/etc}"
 VAR="${TRIM_PKGVAR:-/var/apps/Watch6Gateway/var}"
+DATA="$VAR/watch-gateway"
+CFG="$ETC/config.yaml"
+if [[ -f "$ETC/storage.path" ]]; then IFS= read -r DATA < "$ETC/storage.path"; CFG="$DATA/config.yaml"; fi
 [[ $# -ge 1 ]] || { echo 'usage: watch-gateway-admin <command> [flags]' >&2; exit 2; }
 cmd="$1"; shift
-exec "$APP/bin/watch-gateway" admin "$cmd" --socket "$VAR/watch-gateway/admin.sock" --config "$ETC/config.yaml" "$@"
+exec "$APP/bin/watch-gateway" admin "$cmd" --socket "$DATA/admin.sock" --config "$CFG" "$@"

@@ -1,0 +1,15 @@
+{
+  ".url": {
+    "Watch6Gateway.main": {
+      "title": "WATCH 6 网关",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/Watch6Gateway",
+      "gatewaySocket": "app.sock",
+      "url": "/app/Watch6Gateway",
+      "allUsers": false,
+      "control": { "accessPerm": "readonly" }
+    }
+  }
+}

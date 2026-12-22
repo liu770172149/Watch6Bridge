@@ -1,12 +1,14 @@
 appname=Watch6Gateway
-version=0.1.0-1
+version=0.1.0-2
 display_name=WATCH 6 Gateway
-desc=WATCH 6 HTTPS home-control gateway
+desc=WATCH 6 HTTPS home-control gateway with admin UI
 source=thirdparty
 platform=x86
 maintainer=liu770172149
 maintainer_url=https://github.com/liu770172149/Watch6Bridge
 os_min_version=1.2.0
 service_port=8765
-checkport=true
+checkport=false
 ctl_stop=true
+desktop_uidir=ui
+desktop_applaunchname=Watch6Gateway.main

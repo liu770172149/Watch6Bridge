@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WATCH 6 网关管理</title><link rel="stylesheet" href="/app/Watch6Gateway/style.css"><script defer src="/app/Watch6Gateway/ui.js"></script></head>
+<body>
+<header><div class="brand"><span class="mark">W6</span><div><h1>WATCH 6 网关</h1><p>飞牛原生应用 · 管理控制台</p></div></div><div id="status" class="badge">正在连接…</div></header>
+<main>
+<div id="notice" role="status" aria-live="polite"></div>
+<section class="overview">
+ <div><small>网关接口</small><strong id="listen">—</strong></div>
+ <div><small>持久化目录</small><strong id="directory">—</strong></div>
+ <div><small>服务操作</small><button id="refresh">刷新状态</button> <button id="restart">重启网关</button></div>
+</section>
+<nav aria-label="配置页面"><button data-tab="network" class="active">网络与 TLS</button><button data-tab="home">Home Assistant</button><button data-tab="items">监控与控制</button><button data-tab="pair">手表设备</button><button data-tab="advanced">高级选项</button></nav>
+<div id="sections">
+<section id="network" class="panel">
+<h2>网络与 TLS</h2><p>默认仅本机访问；要接入 Lucky，请填写飞牛的实际私网 IP、Lucky 的精确 IP，并配置经过验证的后端 TLS。</p>
+<div id="network-fields" class="grid"></div>
+<div class="help">公网只转发 HTTPS 的 <code>/watch/v1/</code>，不得转发本管理页面、Unix Socket 或管理接口。端口固定 8765；在防火墙中只允许 Lucky 访问该端口。Lucky 必须启用后端证书验证。</div>
+<h3>服务端证书</h3><p id="tls-state"></p>
+<div class="grid">
+<label>证书 / 完整证书链（PEM）<input type="file" id="cert-file" accept=".pem,.crt,.cer"><textarea id="cert" rows="4" placeholder="也可粘贴 PEM 内容"></textarea></label>
+<label>私钥（PEM，无口令）<input type="file" id="key-file" accept=".pem,.key"><textarea id="key" rows="4" placeholder="也可粘贴 PEM 内容" spellcheck="false" autocomplete="off"></textarea></label>
+</div>
+<label class="inline"><input type="checkbox" id="disable-tls">清除现有证书并关闭 TLS（仅允许回环监听）</label>
+<p class="muted">不填写新证书时保留原证书。私钥和令牌不会从服务端返回，也不会保存在浏览器。</p>
+</section>
+<section id="home" class="panel" hidden>
+<h2>Home Assistant</h2><p>使用固定 HTTPS 地址与专用低权限用户的长期访问令牌。没有 HA 也可以使用飞牛指标。</p>
+<div id="ha-fields" class="grid"></div>
+<label>长期访问 Token<input id="token" type="password" autocomplete="new-password" placeholder="留空保留已配置的 Token"></label><p id="token-state" class="muted"></p>
+<button id="ha-probe">测试已保存的 HA 连接（只读）</button>
+<p>更换 HA 地址时必须重新填写 Token，原有 HA 控制授权可能需要重新授予。</p>
+</section>
+<section id="items" class="panel" hidden>
+<div class="section-head"><div><h2>监控与控制</h2><p>配置手表界面上的分组和设备。每项的 ID 必须唯一；改变控制对象后需要重新授权。</p></div><button id="add-group">＋ 添加分组</button></div>
+<div id="groups"></div>
+</section>
+<section id="pair" class="panel" hidden>
+<h2>手表配对</h2><p>选择此手表可访问的项目，生成一次性六位配对码。不要公开分享，M2 手表客户端安装后输入配对码。</p>
+<div id="pair-items" class="choices"></div>
+<button id="pair-create" class="primary">生成配对码</button><div id="pair-code" role="status"></div>
+<h2>已配对设备</h2><p>可修改授权或撤销设备。改变控制对象后请手动重新授权。</p><button id="devices-refresh">刷新设备</button><div id="devices"></div>
+</section>
+<section id="advanced" class="panel" hidden><h2>高级选项</h2><p>默认值适合一般使用。修改配置会安全重启网关；已有配对、授权及操作记录保留。</p><div id="advanced-fields" class="grid"></div></section>
+</div>
+<footer><span id="dirty">未修改</span><button id="discard">放弃修改</button><button id="save" class="primary">保存并应用</button></footer>
+</main>
+</body></html>

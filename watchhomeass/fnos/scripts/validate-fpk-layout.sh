@@ -10,11 +10,17 @@ python3 - "$p" <<'PY'
 import json, pathlib, struct, sys
 p=pathlib.Path(sys.argv[1])
 m=dict(line.strip().split("=",1) for line in (p/"manifest").read_text().splitlines() if line.strip() and not line.startswith("#"))
-assert m["appname"]=="Watch6Gateway" and m["version"]=="0.1.0-1" and m["platform"]=="x86" and m["service_port"]=="8765" and m["source"]=="thirdparty"
+assert m["appname"]=="Watch6Gateway" and m["version"]=="0.1.0-2" and m["platform"]=="x86" and m["service_port"]=="8765" and m["source"]=="thirdparty"
 v=json.loads((p/"config/privilege").read_text())
 assert v["defaults"]["run-as"]=="package" and "join-groups" not in v
 assert json.loads((p/"config/resource").read_text())=={}
-assert not (p/"app/docker").exists() and not (p/"app/ui").exists()
+assert not (p/"app/docker").exists()
+assert m["desktop_applaunchname"]=="Watch6Gateway.main"
+entry=json.loads((p/"app/ui/config").read_text())[".url"]["Watch6Gateway.main"]
+assert entry["gatewaySocket"]=="app.sock" and entry["gatewayPrefix"]=="/app/Watch6Gateway" and entry["allUsers"] is False
+for name in ("install","upgrade"):
+ assert json.loads((p/"wizard"/name).read_text())[0]["items"][0]["field"]=="wizard_storage_mode"
+for icon in ("icon_64.png","icon_256.png"): assert (p/"app/ui/images"/icon).is_file()
 for icon, size in [("ICON.PNG",64),("ICON_256.PNG",256)]:
  b=(p/icon).read_bytes()
  assert b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(size,size)

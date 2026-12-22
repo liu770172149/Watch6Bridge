@@ -11,10 +11,12 @@ running() {
   # Verify exact expected config/data arguments in addition to the executable.
   local -a argv
   mapfile -d '' -t argv < "/proc/$pid/cmdline" 2>/dev/null || return 1
-  [[ "${#argv[@]}" -eq 8 && "${argv[1]}" == serve && "${argv[2]}" == --config && "${argv[3]}" == "$CFG" && "${argv[4]}" == --data-dir && "${argv[5]}" == "$DATA" && "${argv[6]}" == --socket && "${argv[7]}" == "$SOCK" ]]
+  # Recognize an older M1 process when upgrading in place.
+  if [[ "${#argv[@]}" -eq 8 && "${argv[1]}" == serve && "${argv[3]}" == "$TRIM_PKGETC/config.yaml" && "${argv[5]}" == "$LEGACY" && "${argv[7]}" == "$LEGACY/admin.sock" ]]; then return 0; fi
+  [[ "${#argv[@]}" -eq 10 && "${argv[1]}" == manage && "${argv[2]}" == --config && "${argv[3]}" == "$CFG" && "${argv[4]}" == --data-dir && "${argv[5]}" == "$DATA" && "${argv[6]}" == --socket && "${argv[7]}" == "$SOCK" && "${argv[8]}" == --ui-socket && "${argv[9]}" == "$UI" ]]
 }
 ready() {
-  [[ -S "$SOCK" ]] && "$BIN" admin status --socket "$SOCK" >/dev/null 2>&1
+  [[ -S "$UI" ]] && "$BIN" admin ui-ready --socket "$UI" >/dev/null 2>&1
 }
 start_app() {
   if [[ "$(id -u)" == 0 ]]; then fail "Refusing to run the network service as root; use the fnOS package user."; return 1; fi
@@ -23,11 +25,11 @@ start_app() {
     fail "Gateway process is running but not ready."; return 1
   fi
   [[ -x "$BIN" ]] || { fail "Gateway executable missing."; return 1; }
-  check_config || { fail "Configuration is invalid or listener port differs from manifest (8765)."; return 1; }
+  [[ -f "$POINTER" ]] || { fail "Storage configuration is missing; install or upgrade the application."; return 1; }
   if [[ -f "$LOG" ]] && [[ "$(stat -c %s "$LOG")" -gt 2097152 ]]; then mv -f "$LOG" "$LOG.1"; fi
   # The Go service owns cleanup of stale sockets under its own single-instance lock.
   rm -f "$PID"
-  nohup "$BIN" serve --config "$CFG" --data-dir "$DATA" --socket "$SOCK" 9>&- </dev/null >>"$LOG" 2>&1 &
+  nohup "$BIN" manage --config "$CFG" --data-dir "$DATA" --socket "$SOCK" --ui-socket "$UI" 9>&- </dev/null >>"$LOG" 2>&1 &
   pid=$!
   printf '%s\n' "$pid" > "$PID" || { kill "$pid" 2>/dev/null || true; return 1; }
   for ((i=0;i<20;i++)); do
@@ -42,16 +44,16 @@ stop_app() {
   if ! running; then rm -f "$PID"; return 0; fi
   local original="$pid"
   kill -TERM "$original" 2>/dev/null || true
-  for ((i=0;i<25;i++)); do
+  for ((i=0;i<100;i++)); do
     if ! running || [[ "$pid" != "$original" ]]; then rm -f "$PID"; return 0; fi
     sleep 1
   done
-  fail "Gateway did not stop within 25 seconds. No force-kill was attempted."
+  fail "Gateway did not stop within 100 seconds. No force-kill was attempted."
 }
 with_lock() {
   prepare_paths || { fail "Failed to prepare private application directories."; return 1; }
   command -v flock >/dev/null || { fail "flock required."; return 1; }
-  exec 9>"$LOCK"; flock -w 50 9 || { fail "Another lifecycle action is running."; return 1; }
+  exec 9>"$LOCK"; flock -w 110 9 || { fail "Another lifecycle action is running."; return 1; }
   "$1"
 }
 case "${1:-}" in

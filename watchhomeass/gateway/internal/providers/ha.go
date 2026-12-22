@@ -192,3 +192,13 @@ func (h *HAClient) Execute(ctx context.Context, it config.Item, desired string) 
 	r.Body.Close()
 	return nil
 }
+
+// Probe verifies the configured token and HTTPS origin without changing HA.
+func (h *HAClient) Probe(ctx context.Context) error {
+	r, e := h.request(ctx, "GET", "/api/", nil)
+	if e != nil {
+		return e
+	}
+	defer r.Body.Close()
+	return nil
+}

@@ -35,6 +35,10 @@ func main() {
 	}
 	var e error
 	switch os.Args[1] {
+	case "storage-prepare":
+		e = storagePrepare(os.Args[2:])
+	case "manage":
+		e = manage(os.Args[2:])
 	case "serve":
 		e = serve(os.Args[2:])
 	case "admin":
@@ -200,6 +204,8 @@ func admin(args []string) error {
 		itemList = strings.Split(*items, ",")
 	}
 	switch command {
+	case "ui-ready":
+		path = "/internal/ready"
 	case "status":
 		path = "/admin/status"
 	case "devices":
