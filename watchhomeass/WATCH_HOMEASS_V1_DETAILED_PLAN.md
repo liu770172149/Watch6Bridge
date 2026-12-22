@@ -344,3 +344,5 @@ stateDiagram-v2
 - 网关监听、Lucky 信任地址、TLS 上传、HA URL/Token/只读连接测试、分组/指标/HA/WOL、配对/设备授权和高级时限均可视化配置；原配置校验、原子保存、重启失败恢复旧配置，敏感内容不回显。
 - 安装/第一次旧版升级向导支持默认所选存储卷或应用用户授权的自定义私有子目录。后续升级不移动持久化目录。具体流程见 [飞牛 FPK 使用说明](fnos/README.md)。
 - CI 负责代码与模拟生命周期/管理 API 测试、独立 FPK 构建；真实飞牛桌面入口与代理 Socket 访问仍需用户安装验收。
+
+**验证记录**：源码 `6f6b81f`，GitHub Actions [51010532957](https://github.com/liu770172149/Watch6Bridge/actions/runs/51010532957) 全部成功；23 个顶层 Go 测试与 11 个子测试、vet/race、JS 语法检查、管理 API 鉴权/CSRF/保存/回滚/授权/撤销、Linux 模拟安装/启动/停止/升级通过。产物 [17526468521](https://github.com/liu770172149/Watch6Bridge/actions/runs/51010532957/artifacts/17526468521)，未签名 `Watch6Gateway-0.1.0-2-x86-unsigned.fpk`（SHA-256 `ccb5390b8f3c4504d3ae21a8f3411ede4fb9be01c2246880ca1e089966857b02`），已下载校验外层 manifest、向导、UI 注册、内嵌 ELF 与独立构建一致；真实飞牛统一网关与桌面显示未验证。旧 0.1.0-1 用户已安装，推荐直接升级，不卸载。
