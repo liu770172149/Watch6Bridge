@@ -1,7 +1,7 @@
 name: WATCH 6 unsigned HAP build
 on:
   push:
-    branches: [dev/watch-music]
+    branches: [main]
     paths:
       - 'watchmusic/**'
       - '.github/workflows/watch-hap.yml'
@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   hap:
-    if: github.ref == 'refs/heads/dev/watch-music'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

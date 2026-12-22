@@ -10,11 +10,11 @@
 
 ## GitHub Actions
 
-watch-hap.yml 只在 dev/watch-music 的 watchmusic/ 变更或该分支的手动触发时运行，contents: read，checkout 不保留凭证；只上传无签名 HAP 和 SHA256SUMS，7 天有效。不上传 SDK、缓存、签名材料或日志文件，不创建 Release。公开仓库不接受外部 PR 的带 secret 构建。
+watch-hap.yml 只在 main 的 watchmusic/ 或本工作流文件变更、或 main 的手动触发时运行，contents: read，checkout 不保留凭证；只上传无签名 HAP 和 SHA256SUMS，7 天有效。不上传 SDK、缓存、签名材料或日志文件，不创建 Release。公开仓库不接受外部 PR 的带 secret 构建。
 
 仓库所有者从华为下载中心取得 Linux x64 26.0.1.450 的官方有效直链和按官方完整性指引独立核对的 SHA-256。到 Settings > Secrets and variables > Actions > New repository secret 配置 DEVECO_CLI_URL、DEVECO_CLI_SHA256。不要提交链接、密钥或压缩包；临时下载 URL 失效时更新 secret。遵守 SDK 下载和使用条款，不重新分发 SDK。不使用未经核验的镜像。不把 SHA-256 仅从未可信的镜像计算后当官方校验值。
 
-配置后可重新运行已有失败的 HAP workflow；也可在 dev/watch-music 推送 watchmusic/ 改动触发。workflow_dispatch 在默认分支不存在时可能不可用。缺少两项参数时 preflight 明确失败，不执行 ArkTS 编译。
+配置后可重新运行已有失败的 HAP workflow；也可在 main 推送 watchmusic/ 或对应工作流文件的改动触发，或通过 Actions 手动选择 main 运行。watch-protocol.yml 同样仅在 main 的 watchmusic/ 或自身工作流文件变更时触发。旧 dev/watch-music 的构建记录保留为历史。缺少两项参数时 preflight 明确失败，不执行 ArkTS 编译。
 
 ## 本地 Linux
 

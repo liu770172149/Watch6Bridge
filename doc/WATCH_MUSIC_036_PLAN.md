@@ -71,7 +71,7 @@
 
 ## 二、版本与文档更新
 
-- `watchmusic/AppScope/app.json5` 与 `watchmusic/entry/src/main/ets/common/JellyfinClient.ets`：版本号升至 `0.3.6-dev`（`versionCode: 10`）。
+- `watchmusic/AppScope/app.json5` 与 `watchmusic/entry/src/main/ets/common/JellyfinClient.ets`：原功能计划基线为 `0.3.6-dev`（`versionCode: 10`）；当前验收使用 main 的 `0.3.6-fix1`（`versionCode: 12`），另含缓冲满后续传修复。
 - `doc/PROGRESS.md`：记录本轮改动与测试结果。
 
 ---

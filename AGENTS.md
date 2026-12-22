@@ -6,11 +6,11 @@
 - 若仓库根目录有 `.codegraph/`，定位或理解代码前先用 `codegraph explore "文件名或符号"` 或 codegraph_explore。未索引时直接检查源码，无须创建索引。
 - 默认用中文沟通。把已实现、已验证和待验证分开记录。每次完成里程碑后更新进度、测试结果与下一步，保持计划中勾选状态一致。
 
-## 当前工作线：WATCH 6 音乐（dev/watch-music）
+## 当前工作线：WATCH 6 音乐（main / watchmusic）
 
 - 独立手表应用只维护 Jellyfin 和 Audio Station（DSM 7.1.1-42962 / 套件 7.0.3）两个音源。Navidrome / OpenSubsonic 的登录、曲库与播放已取消，不纳入开发、测试或发布验收。Android、活动同步及其他业务继续暂停。
 - 先读 [音乐开发计划](doc/WATCH_MUSIC_PLAN.md) 与 [HAP 构建预研](doc/WATCH_HAP_BUILD.md)。以下历史手机伴侣规则仅适用于暂停工作线。
-- 只改 watchmusic/、相关文档及明确授权的手表 CI。保持 code/fintune/、android/、main 不变。公开仓库不得提交真实账号、服务器地址、SID、Token 或签名材料。
+- 以 main 为当前维护和 CI 基线；旧 dev/watch-music 保留历史。音乐任务只改 watchmusic/、相关文档及明确授权的手表 CI。保持 code/fintune/、android/、watchhomeass/ 不变（独立授权的对应工作线除外）。公开仓库不得提交真实账号、服务器地址、SID、Token 或签名材料。
 
 ## 产品边界（历史手机伴侣工作线）
 
@@ -28,4 +28,4 @@
 
 ## 强制代码审查与质量门禁（音乐工作线）
 
-每次实现后、合并前做独立于实现步骤的复查，不能以编译成功替代代码审查。记录审查基线 SHA、范围、文件与行号、复现条件、严重等级、修复提交和验证证据。P0=安全边界或核心功能严重破坏；P1=重要功能/稳定性问题；P2=维护性或非阻塞优化。确认缺陷与推测风险分开；P0 不允许带入发布，P1 必须明确处理或延期理由，P2 记录。逐文件覆盖新增和受影响的模块，跨音源检查权限、凭证、请求重定向、队列所有权、异步取消/代际、播放器/AVSession/HTTP/ImageSource/PixelMap/定时器生命周期、异常、低功耗及设备能力。所有日志与测试使用脱敏/合成数据，禁止放宽 TLS 或为消除警告增加非必要权限。每次修复增加能复现的回归测试（无法模拟系统行为则列真机步骤）；运行 portable protocol CI、ArkTS 完整 HAP 编译，分析新增警告及依赖审计提示。报告真实测试断言、构建 run/commit、HAP 摘要和剩余风险；无真机不称真机通过。不自动执行 npm audit fix --force 或更改官方 SDK。保持 code/fintune、android、main 不变。审查记录见 doc/WATCH_CODE_REVIEW.md。
+每次实现后、合并前做独立于实现步骤的复查，不能以编译成功替代代码审查。记录审查基线 SHA、范围、文件与行号、复现条件、严重等级、修复提交和验证证据。P0=安全边界或核心功能严重破坏；P1=重要功能/稳定性问题；P2=维护性或非阻塞优化。确认缺陷与推测风险分开；P0 不允许带入发布，P1 必须明确处理或延期理由，P2 记录。逐文件覆盖新增和受影响的模块，跨音源检查权限、凭证、请求重定向、队列所有权、异步取消/代际、播放器/AVSession/HTTP/ImageSource/PixelMap/定时器生命周期、异常、低功耗及设备能力。所有日志与测试使用脱敏/合成数据，禁止放宽 TLS 或为消除警告增加非必要权限。每次修复增加能复现的回归测试（无法模拟系统行为则列真机步骤）；运行 portable protocol CI、ArkTS 完整 HAP 编译，分析新增警告及依赖审计提示。报告真实测试断言、构建 run/commit、HAP 摘要和剩余风险；无真机不称真机通过。不自动执行 npm audit fix --force 或更改官方 SDK。保持 code/fintune、android、watchhomeass 不变（独立授权的对应工作线除外）；仅在明确授权范围内提交至 main。审查记录见 doc/WATCH_CODE_REVIEW.md。

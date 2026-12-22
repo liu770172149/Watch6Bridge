@@ -1,7 +1,7 @@
 name: WATCH 6 portable protocol tests
 on:
   push:
-    branches: [dev/watch-music]
+    branches: [main]
     paths:
       - 'watchmusic/**'
       - '.github/workflows/watch-protocol.yml'
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   protocol:
-    if: github.ref == 'refs/heads/dev/watch-music'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
