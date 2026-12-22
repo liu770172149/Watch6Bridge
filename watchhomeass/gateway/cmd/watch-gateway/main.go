@@ -1,4 +1,4 @@
-// watch-gateway is the M0 gateway and local-only administrator client.
+// watch-gateway is the M1 gateway and local-only administrator client.
 package main
 
 import (
@@ -21,6 +21,7 @@ import (
 
 	"watchhomeass/gateway/internal/api"
 	"watchhomeass/gateway/internal/config"
+	"watchhomeass/gateway/internal/providers"
 	"watchhomeass/gateway/internal/store"
 )
 
@@ -86,7 +87,12 @@ func serve(args []string) error {
 		return errors.New("cannot open private gateway database")
 	}
 	defer st.Close()
-	s, e := api.New(st, c, api.Unavailable{})
+	backend, e := providers.New(c, filepath.Dir(*cfgPath))
+	if e != nil {
+		return errors.New("cannot initialize configured providers")
+	}
+	defer backend.Close()
+	s, e := api.New(st, c, backend)
 	if e != nil {
 		return errors.New("cannot initialize gateway")
 	}
@@ -131,7 +137,7 @@ func serve(args []string) error {
 	defer stop()
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
-	fmt.Fprintln(os.Stderr, "watch-gateway M0 ready (real providers disabled)")
+	fmt.Fprintln(os.Stderr, "watch-gateway M1 ready")
 	var ret error
 loop:
 	for {
@@ -167,6 +173,7 @@ func admin(args []string) error {
 	command := args[0]
 	flags := flag.NewFlagSet("admin "+command, flag.ContinueOnError)
 	cfg := flags.String("config", "config.yaml", "configuration file")
+	expectedPort := flags.String("port", "", "require listener port to match manifest")
 	socket := flags.String("socket", "data/admin.sock", "local administrative socket")
 	items := flags.String("items", "", "comma-separated authorized item IDs")
 	device := flags.String("device", "", "server device ID")
@@ -174,8 +181,15 @@ func admin(args []string) error {
 		return e
 	}
 	if command == "config-check" {
-		if _, e := config.Load(*cfg); e != nil {
+		c, e := config.Load(*cfg)
+		if e != nil {
 			return errors.New("config check failed")
+		}
+		if *expectedPort != "" {
+			_, port, _ := net.SplitHostPort(c.Server.Listen)
+			if port != *expectedPort {
+				return errors.New("listener port does not match package manifest")
+			}
 		}
 		fmt.Println("valid")
 		return nil

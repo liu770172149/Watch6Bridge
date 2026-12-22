@@ -1,6 +1,6 @@
 # WATCH 6 腕上控制台 V1 细化实施计划
 
-> 日期：2026-12-22。状态：M0 已实现并通过 GitHub Actions；M1–M3 未开展。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
+> 日期：2026-12-22。状态：M0 已通过 GitHub Actions；M1 provider 与原生 FPK 已实现，CI 与实机结果另记；M2–M3 未开展。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
 
 
 > **2026-12-22 M0 安全补充（覆盖下文冲突细节）**：Lucky 与飞牛位于同一局域网但不同系统，生产路径为 Lucky → fnOS 指定私网 IP 的 HTTPS 上游，验证证书并限制源 IP，同时通过主机防火墙禁止其他主机直接访问。loopback 明文仅用于本地调试。单设备配对码同一时间仅一个有效，错误尝试计数持久化，5 次失败锁定；设备 Token 默认 90 天有效，可撤销、轮换，重配分配新的服务端 deviceId 并吊销旧 Token。设备显式授权 item ID + 实际能力指纹，修改目标/风险后须由本机管理员重新授权，显示名称改变不要求重新配对。配对码发放和设备授权只经 0600 本机 Unix Socket。服务端以 Token 查到的设备 ID 为准，不信任请求中的 ID。HA 状态前置校验、配置/revision 和吊销、动作发送在有界串行调度下核对；同目标 pending 时拒绝其他请求，已收到旧请求仅查询其结果。后台确认有独立 6s 总预算，不继承客户端取消；客户端超时/重启仅查询原操作 ID，不自动重发。SQLite 使用 WAL、每连接 PRAGMA foreign_keys / busy_timeout / synchronous FULL，并限制单连接/单实例；写入失败不得下发，结果落盘失败保留阻塞/未决记录，重启变 unknown，不盲目重复。V1 不提供真实高风险、Docker、任意脚本操作。M0 provider 为显式 unavailable；真实 HA、Linux 指标及 WOL 留 M1。本地仅编辑和审查源码，不执行编译或自动化测试；GitHub CI 负责。实际 fnOS/Lucky 未部署。
@@ -20,7 +20,7 @@
 | 手表 `low` 风险交互 | 新鲜态（`<30s`）单击直发目标开/关（携带 `expectedState`，无二次弹窗）；陈旧态（`>=30s`）或 `409` 冲突后单击先刷新再确认 |
 | 手表圆屏分组布局 | 单页分组 `ArcList`（顶部状态与刷新 + 分组标题与卡片 + 底部设置入口），表冠仅滚动 |
 | 公网 URL 校验与输入 | 允许 `https://host[:port]`（兼容 Lucky 自定义端口）；严格禁止 HTTP、userinfo 凭据、路径/查询串及重定向；配对页默认预填 `https://` |
-| 网关 CI 与 FPK 打包 | 始终执行 Go 测试/竞态检查/amd64 编译/FPK 结构校验；配置 `FNPACK_URL` + `FNPACK_SHA256` Secret 时自动调用 `fnpack` 产出 `.fpk`，未配置时输出 staging 包与提示 |
+| 网关 CI 与 FPK 打包 | 始终执行 Go 测试/竞态检查/amd64 编译/FPK 结构校验；默认使用官方 HTTPS 下载并固定摘要的 fnpack 1.3.4 生成未签名 FPK；可用成对官方 URL/SHA Secret 覆盖 |
 | 编译约束 | 不在当前本机环境编译；全部代码编译与自动化测试均由 GitHub Actions Linux Runner 或目标环境执行 |
 
 ---
@@ -273,7 +273,7 @@ stateDiagram-v2
 ### 4.4 独立测试与双 CI 工作流 (`watchhomeass/tests/` & `.github/workflows/`)
 
 - `watchhomeass/tests/run_watch_protocol_tests.py` + `*.test.cjs`：使用 TypeScript 5.8.3 + Node 编译并回归测试 `protocol/*.ts` 全部边界用例。
-- `.github/workflows/watchhomeass-gateway.yml`：仅触发 `main` 上 `watchhomeass/gateway/**`、`watchhomeass/fnos/**` 或本 workflow 变更；执行 `go vet`、`go test -race`、`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build`、FPK 目录静态校验；配置了 `FNPACK_URL` + `FNPACK_SHA256` Secret 时自动构建 `.fpk` Artifact，否则输出 staging `.tar.gz` 与提示。
+- `.github/workflows/watchhomeass-gateway.yml`：仅触发 `main` 上 `watchhomeass/gateway/**`、`watchhomeass/fnos/**` 或本 workflow 变更；执行 `go vet`、`go test -race`、`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build`、FPK 目录静态校验；官方 fnpack 默认版本和 SHA-256 固定、可选成对覆盖；构建未签名 `.fpk` Artifact，CI 模拟原生 FPK 生命周期，不冒充真机安装。
 - `.github/workflows/watchhomeass-hap.yml`：仅触发 `main` 上 `watchhomeass/watch/**`、`watchhomeass/tests/**` 或本 workflow 变更；先跑便携协议测试，再复用 `DEVECO_CLI_URL` / `DEVECO_CLI_SHA256` 编译未签名 HAP。
 
 ---

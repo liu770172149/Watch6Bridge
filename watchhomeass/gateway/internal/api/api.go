@@ -23,8 +23,9 @@ import (
 	"watchhomeass/gateway/internal/store"
 )
 
-var ErrUnavailable = errors.New("provider unavailable before M1")
+var ErrUnavailable = errors.New("provider unavailable")
 var ErrRejected = errors.New("upstream explicitly rejected action")
+var ErrUpstreamAuth = errors.New("upstream authentication failed")
 
 type State struct {
 	State    string `json:"state"`
@@ -564,7 +565,11 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request, d store.Device, 
 		stop()
 		if e != nil {
 			cancel()
-			s.finish(w, d.ID, target, o, "failed", 502, "upstream_read_error", "state unavailable")
+			code := "upstream_read_error"
+			if errors.Is(e, ErrUpstreamAuth) {
+				code = "upstream_auth_error"
+			}
+			s.finish(w, d.ID, target, o, "failed", 502, code, "state unavailable")
 			return
 		}
 		if state.State != *req.Expected {
@@ -580,7 +585,9 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request, d store.Device, 
 		cancel()
 		switch {
 		case errors.Is(e, ErrUnavailable):
-			s.finish(w, d.ID, target, o, "failed", 503, "provider_unavailable", "provider pending M1")
+			s.finish(w, d.ID, target, o, "failed", 503, "provider_unavailable", "provider not configured")
+		case errors.Is(e, ErrUpstreamAuth):
+			s.finish(w, d.ID, target, o, "failed", 502, "upstream_auth_error", "upstream authentication failed")
 		case errors.Is(e, ErrRejected):
 			s.finish(w, d.ID, target, o, "failed", 502, "upstream_rejected", "request rejected")
 		default:

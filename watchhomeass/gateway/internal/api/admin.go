@@ -17,7 +17,7 @@ func (s *Server) AdminHandler(configPath string) http.Handler {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/admin/status":
 			_, rev := s.Config()
-			s.write(w, 200, response{"ready": true, "revision": rev, "stage": "M0"})
+			s.write(w, 200, response{"ready": true, "revision": rev, "stage": "M1"})
 		case r.Method == "GET" && r.URL.Path == "/admin/devices":
 			d, e := s.Devices(r.Context())
 			if e != nil {

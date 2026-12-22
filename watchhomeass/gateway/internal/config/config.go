@@ -66,6 +66,7 @@ type Config struct {
 }
 
 var idRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+var mountRE = regexp.MustCompile("^/vol[1-9][0-9]*$")
 var entityRE = regexp.MustCompile(`^[a-z_]+\.[a-z0-9_]+$`)
 var icons = map[string]bool{"": true, "light": true, "switch": true, "scene": true, "temp": true, "humidity": true, "sensor": true, "cpu": true, "mem": true, "disk": true, "server": true, "power": true}
 
@@ -194,7 +195,7 @@ func validateItem(it Item) error {
 				return errors.New("unexpected mount_path")
 			}
 		case "disk_usage":
-			if !filepath.IsAbs(it.MountPath) || filepath.Clean(it.MountPath) != it.MountPath || it.MountPath == "/" {
+			if !mountRE.MatchString(it.MountPath) || filepath.Clean(it.MountPath) != it.MountPath {
 				return errors.New("invalid mount_path")
 			}
 		default:

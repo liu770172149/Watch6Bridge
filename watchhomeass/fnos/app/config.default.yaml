@@ -1,0 +1,39 @@
+# First install stays on local loopback; no HA credential or WOL target.
+# Admin must explicitly configure TLS + exact Lucky IP before network access.
+schema_version: 1
+server:
+  listen: "127.0.0.1:8765"
+  tls_cert: ""
+  tls_key: ""
+  trusted_proxies: ["127.0.0.1/32"]
+  pair_code_ttl_sec: 120
+  token_ttl_sec: 7776000
+  idempotency_ttl_sec: 86400
+  stale_after_sec: 30
+  dashboard_timeout_ms: 3000
+  item_timeout_ms: 1500
+ha:
+  base_url: ""
+  token_file: ""
+groups:
+  - id: nas
+    title: 飞牛状态
+    items:
+      - id: cpu
+        title: CPU
+        icon: cpu
+        type: metric_readonly
+        risk: readonly
+        provider: cpu_percent
+      - id: mem
+        title: 内存
+        icon: mem
+        type: metric_readonly
+        risk: readonly
+        provider: mem_percent
+      - id: gateway
+        title: 网关
+        icon: server
+        type: metric_readonly
+        risk: readonly
+        provider: gateway_status

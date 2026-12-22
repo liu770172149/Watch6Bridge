@@ -1,0 +1,64 @@
+#!/bin/bash
+# Run as the fnOS package user. Never send a signal to an unrelated PID.
+source "$(dirname "$0")/common"
+
+running() {
+  [[ -f "$PID" ]] || return 1
+  read -r pid < "$PID" || return 1
+  [[ "$pid" =~ ^[2-9][0-9]*$|^1[0-9]+$ ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  [[ "$(readlink "/proc/$pid/exe" 2>/dev/null || true)" == "$(readlink -f "$BIN")" ]] || return 1
+  # Verify exact expected config/data arguments in addition to the executable.
+  local -a argv
+  mapfile -d '' -t argv < "/proc/$pid/cmdline" 2>/dev/null || return 1
+  [[ "${#argv[@]}" -eq 8 && "${argv[1]}" == serve && "${argv[2]}" == --config && "${argv[3]}" == "$CFG" && "${argv[4]}" == --data-dir && "${argv[5]}" == "$DATA" && "${argv[6]}" == --socket && "${argv[7]}" == "$SOCK" ]]
+}
+ready() {
+  [[ -S "$SOCK" ]] && "$BIN" admin status --socket "$SOCK" >/dev/null 2>&1
+}
+start_app() {
+  if [[ "$(id -u)" == 0 ]]; then fail "Refusing to run the network service as root; use the fnOS package user."; return 1; fi
+  if running; then
+    ready && return 0
+    fail "Gateway process is running but not ready."; return 1
+  fi
+  [[ -x "$BIN" ]] || { fail "Gateway executable missing."; return 1; }
+  check_config || { fail "Configuration is invalid or listener port differs from manifest (8765)."; return 1; }
+  if [[ -f "$LOG" ]] && [[ "$(stat -c %s "$LOG")" -gt 2097152 ]]; then mv -f "$LOG" "$LOG.1"; fi
+  # The Go service owns cleanup of stale sockets under its own single-instance lock.
+  rm -f "$PID"
+  nohup "$BIN" serve --config "$CFG" --data-dir "$DATA" --socket "$SOCK" 9>&- </dev/null >>"$LOG" 2>&1 &
+  pid=$!
+  printf '%s\n' "$pid" > "$PID" || { kill "$pid" 2>/dev/null || true; return 1; }
+  for ((i=0;i<20;i++)); do
+    if running && ready; then return 0; fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  if running; then stop_app || true; else rm -f "$PID"; fi
+  fail "Gateway did not become ready. Check the package log."
+}
+stop_app() {
+  if ! running; then rm -f "$PID"; return 0; fi
+  local original="$pid"
+  kill -TERM "$original" 2>/dev/null || true
+  for ((i=0;i<25;i++)); do
+    if ! running || [[ "$pid" != "$original" ]]; then rm -f "$PID"; return 0; fi
+    sleep 1
+  done
+  fail "Gateway did not stop within 25 seconds. No force-kill was attempted."
+}
+with_lock() {
+  prepare_paths || { fail "Failed to prepare private application directories."; return 1; }
+  command -v flock >/dev/null || { fail "flock required."; return 1; }
+  exec 9>"$LOCK"; flock -w 50 9 || { fail "Another lifecycle action is running."; return 1; }
+  "$1"
+}
+case "${1:-}" in
+  start) with_lock start_app ;;
+  stop) with_lock stop_app ;;
+  status)
+    if running; then ready && exit 0; exit 1; fi
+    exit 3 ;;
+  *) exit 1 ;;
+esac

@@ -25,6 +25,18 @@ groups:
         entity_id: light.study
         risk: low
         icon: light
+      - id: room_temp
+        title: 室温
+        type: ha_state
+        entity_id: sensor.room_temperature
+        risk: readonly
+        icon: temp
+      - id: scene_sleep
+        title: 睡眠模式
+        type: ha_scene
+        entity_id: scene.good_night
+        risk: medium
+        icon: scene
   - id: nas
     title: 飞牛与主机
     items:
@@ -41,3 +53,17 @@ groups:
         risk: medium
         title: 唤醒电脑
         icon: power
+
+      - id: memory
+        title: 内存
+        type: metric_readonly
+        provider: mem_percent
+        risk: readonly
+        icon: mem
+      - id: disk
+        title: 存储卷1
+        type: metric_readonly
+        provider: disk_usage
+        mount_path: "/vol1"
+        risk: readonly
+        icon: disk

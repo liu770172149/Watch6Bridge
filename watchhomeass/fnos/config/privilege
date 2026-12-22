@@ -1,0 +1,5 @@
+{
+  "defaults": {"run-as": "package"},
+  "username": "watch6gateway",
+  "groupname": "watch6gateway"
+}

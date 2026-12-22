@@ -284,3 +284,17 @@ func TestProxyBoundaryAndHeaders(t *testing.T) {
 		t.Fatal("missing trusted-forward chain")
 	}
 }
+
+func TestUpstreamAuthDoesNotInvalidateDevice(t *testing.T) {
+	m := &mock{state: "off", failure: ErrUpstreamAuth}
+	s, _ := setup(t, m)
+	tok, _ := pairTest(t, s, "study_light")
+	_, rev := s.Config()
+	code, data := call(s, "POST", "/watch/v1/actions/study_light", tok, uuid.NewString(), postBody(rev, "off", "on"))
+	if code != 502 || opStatus(data) != "failed" {
+		t.Fatalf("expected 502 failure, got %d %v", code, data)
+	}
+	if code, _ := call(s, "GET", "/watch/v1/dashboard", tok, "", ""); code != 200 {
+		t.Fatal("upstream auth invalidated device")
+	}
+}

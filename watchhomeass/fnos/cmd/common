@@ -1,0 +1,31 @@
+#!/bin/bash
+# Sourced by fnOS lifecycle entry points. Keep app data on fnOS-managed paths.
+set -eu
+umask 077
+: "${TRIM_APPDEST:?missing TRIM_APPDEST}"
+: "${TRIM_PKGETC:?missing TRIM_PKGETC}"
+: "${TRIM_PKGVAR:?missing TRIM_PKGVAR}"
+BIN="$TRIM_APPDEST/bin/watch-gateway"
+CFG="$TRIM_PKGETC/config.yaml"
+DATA="$TRIM_PKGVAR/watch-gateway"
+SOCK="$DATA/admin.sock"
+PID="$DATA/service.pid"
+LOG="$DATA/service.log"
+LOCK="$DATA/lifecycle.lock"
+fail() {
+  printf '%s\n' "$1" >&2
+  if [[ -n "${TRIM_TEMP_LOGFILE:-}" ]]; then printf '%s\n' "$1" >"$TRIM_TEMP_LOGFILE" || true; fi
+  return 1
+}
+prepare_paths() {
+  mkdir -p "$TRIM_PKGETC" "$DATA" || return 1
+  chmod 0700 "$DATA" || return 1
+  if [[ ! -e "$CFG" ]]; then
+    cp "$TRIM_APPDEST/config.default.yaml" "$CFG" || return 1
+    chmod 0600 "$CFG" || return 1
+  fi
+}
+check_config() {
+  "$BIN" admin config-check --config "$CFG" --port 8765 >/dev/null 2>&1
+}
+

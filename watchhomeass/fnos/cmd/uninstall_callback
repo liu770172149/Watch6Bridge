@@ -1,0 +1,3 @@
+#!/bin/bash
+# Do not delete any user data; fnOS itself controls uninstall retention.
+exit 0

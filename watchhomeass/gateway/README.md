@@ -1,19 +1,14 @@
-# Watch Gateway — M0 implementation
+# Watch Gateway — M1 implementation
 
-M0 is a **protocol and authorization foundation**, not a functional home controller. All real providers intentionally return unavailable; M1 will integrate HA, sysinfo and WOL. Do not deploy the M0 executable to control equipment.
+M1 implements the V1 HA read/state and explicit on/off/scene service calls, fnOS CPU/memory/selected volume and gateway status, and fixed-target WOL. All real deployment and WATCH 6 testing remain pending. No Docker, root network service, arbitrary scripts, or credentials in Git.
 
-Build and automated tests are performed in GitHub Actions (no local compilation). CLI and examples are for a dedicated test environment.
+**Installation:** use the native x86 FPK from GitHub Actions, not the standalone executable. See [fnOS installation/configuration](../fnos/README.md). CI builds an unsigned local-test package; sign if required by the device.
 
-- `serve --config config.yaml --data-dir <private-directory>`
-- `admin config-check --config config.yaml`
-- `admin pair-create --socket <directory>/admin.sock --items study_light,cpu`
-- `admin devices --socket <directory>/admin.sock`
-- `admin grant --socket <directory>/admin.sock --device <server-device-uuid> --items cpu`
-- `admin revoke --socket <directory>/admin.sock --device <server-device-uuid>`
-- `admin reload --socket <directory>/admin.sock`
+- First install defaults to loopback and read-only CPU/memory/gateway status. HA and WOL are disabled until configured explicitly.
+- Only HTTPS HA origins are supported. Store the dedicated HA bearer in a protected local token file (0600, no symlink); never include actual tokens/URLs in issue logs. HA auth refusal becomes 502 (not watch 401).
+- System disk metrics allow only explicit mounted /volN roots. Missing mount is unavailable; TCP WOL probe failure is unknown, not proof of shutdown; no raw Docker or Shell access.
+- Production topology: Lucky and fnOS are different systems on the same LAN. Bind only fnOS private IP, require backend TLS with verified certificate and exact Lucky IP in trusted_proxies; host firewall only allows Lucky. Lucky must supply trustworthy forwarding headers. No direct public listener.
+- Local-only commands: `admin config-check`, `admin pair-create --items study_light,cpu`, `admin devices`, `admin grant --device <server-device-uuid> --items cpu`, `admin revoke --device <server-device-uuid>`, `admin reload` (listener/HA origin changes require restart). Supply private admin socket, never expose it to Lucky.
+- One active pairing code; five wrong guesses lock it. Token expires after 90 days by default; pairing rotates previous credentials. Item grants bind the target, risk and HA origin.
 
-One live pairing code at a time; wrong guesses count against it. Token expires after 90 days by default. A new pairing for the same client revokes its old token and creates a new independent server device ID. Grant item IDs only after reviewing their current config; changing actual item target or risk invalidates its grant.
-
-Production topology: Lucky and fnOS are different hosts on the same LAN. Bind only the fnOS private IP, require backend TLS with verified certificate and exact Lucky IP in trusted_proxies, configure host firewall to allow only Lucky's source IP. Lucky must overwrite untrusted forwarding headers/append the real client address. Never expose the gateway port directly to the Internet. The loopback example is local development only; no deployment was performed.
-
-No Docker, no root network service, no arbitrary scripts, no real credentials in Git. See [V1 detailed plan](../WATCH_HOMEASS_V1_DETAILED_PLAN.md) for M1/M2/M3.
+No real host has been deployed by this task. M2 is the independent WATCH 6 HAP.
