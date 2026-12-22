@@ -1,0 +1,32 @@
+name: WATCH 6 portable protocol tests
+on:
+  push:
+    branches: [dev/watch-music]
+    paths:
+      - 'watch/**'
+      - '.github/workflows/watch-protocol.yml'
+permissions:
+  contents: read
+concurrency:
+  group: watch-protocol-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  protocol:
+    if: github.ref == 'refs/heads/dev/watch-music'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Test actual portable protocol sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          python3 --version
+          npm install --prefix "$RUNNER_TEMP/watch-test" --ignore-scripts --no-audit --no-fund typescript@5.8.3
+          export PATH="$RUNNER_TEMP/watch-test/node_modules/.bin:$PATH"
+          tsc --version
+          python3 watch/tests/run_protocol_tests.py

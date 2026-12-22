@@ -1,0 +1,76 @@
+name: WATCH 6 unsigned HAP build
+on:
+  push:
+    branches: [dev/watch-music]
+    paths:
+      - 'watch/**'
+      - '.github/workflows/watch-hap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: watch-hap-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  hap:
+    if: github.ref == 'refs/heads/dev/watch-music'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Check official SDK configuration
+        env:
+          CLI_URL: ${{ secrets.DEVECO_CLI_URL }}
+          CLI_SHA256: ${{ secrets.DEVECO_CLI_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLI_URL" || ! "$CLI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Official Linux CLI 26.0.1.450 URL and verified SHA-256 required: DEVECO_CLI_URL, DEVECO_CLI_SHA256. No ArkTS build was attempted."
+            exit 1
+          fi
+          if [[ "$CLI_URL" != https://* ]]; then
+            echo "::error::Only HTTPS download URLs are accepted."
+            exit 1
+          fi
+          free -h
+          df -h "$RUNNER_TEMP"
+      - name: Select JDK 21
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_21_X64"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - name: Fetch verified official command line tools
+        shell: bash
+        env:
+          CLI_URL: ${{ secrets.DEVECO_CLI_URL }}
+          CLI_SHA256: ${{ secrets.DEVECO_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/deveco-cli.zip"
+          if ! curl --fail --silent --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 30 --max-time 1200 --output "$archive" "$CLI_URL"; then
+            echo "::error::Official CLI download failed or expired."
+            exit 1
+          fi
+          printf '%s  %s\n' "$CLI_SHA256" "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/deveco"
+          rm -f "$archive"
+          test -d "$RUNNER_TEMP/deveco/command-line-tools/sdk"
+          echo "DEVECO_CLI_HOME=$RUNNER_TEMP/deveco/command-line-tools" >> "$GITHUB_ENV"
+      - name: Compile unsigned HAP
+        shell: bash
+        run: bash watch/ci/build-hap.sh
+      - name: Upload unsigned HAP and checksum
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: Watch6Bridge-Music-unsigned-${{ github.sha }}
+          path: |
+            watch/build/ci-hap/Watch6Bridge-Music-unsigned.hap
+            watch/build/ci-hap/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

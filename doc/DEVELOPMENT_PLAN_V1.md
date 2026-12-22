@@ -1,4 +1,6 @@
-# Watch6Bridge 第一版开发计划（v0.1.0）
+# Watch6Bridge 第一版开发计划（v0.1.0，历史活动同步工作线）
+
+> 当前暂停此计划。WATCH 6 独立音乐开发见 [WATCH_MUSIC_PLAN.md](WATCH_MUSIC_PLAN.md)。
 
 ## 一、项目目标
 
@@ -87,7 +89,7 @@ Watch6Bridge/
 └── README.md
 ```
 
-当前已有参考快照与开发文档。android、watch、protocol 和 simulator 目录随里程碑创建。换机请先读[环境指南](ENVIRONMENT.md)和[进度](PROGRESS.md)。
+当前已有参考快照、开发文档与 android、watch 最小源码（尚未编译）。protocol 和 simulator 随里程碑创建。换机请先读[环境指南](ENVIRONMENT.md)和[进度](PROGRESS.md)。
 
 ## 三、第一版功能
 
@@ -189,7 +191,8 @@ Watch6Bridge/
 
 - [x] 初始化 GitHub 主分支。
 - [x] 建立项目 README 和开发计划文档。
-- [ ] 创建 Android 和 HarmonyOS 工程。
+- [ ] 创建 Android 和 HarmonyOS 工程（最小源码已新增，构建待验）。
+- [ ] 在一加 12 / ColorOS 16 完成通知字段存在性预研，见 [M0 专项验收](M0_BOOTSTRAP.md)。
 - [ ] 配置开发环境、签名及真机连接。
 - [ ] 验证 WATCH 6 应用安装与启动。
 
