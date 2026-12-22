@@ -353,3 +353,5 @@ stateDiagram-v2
 ## 10. M1 局域网 HTTP 调整（2026-12-22）
 
 FPK 0.1.0-3 为管理界面增量升级。Lucky 公网 TLS 终止 + HTTP 内网回源，HA 支持固定私网 HTTP，均不放开公网明文访问。保留现有已启用的 TLS 配置直到管理员显式切换，存储目录及设备数据库不变。HA origin 变化仍要求新 Token、重新确认实体授权。新增严格代理来源及协议声明回归、禁止公网上的 HA HTTP、实际 CI runner 内网 HTTP listener、HA HTTP fixture 与管理 UI 保存切换校验。不改变手表 API、M2 计划或音乐工程。
+
+**验证记录**：`ad6c315` 的 [CI 51011914192](https://github.com/liu770172149/Watch6Bridge/actions/runs/51011914192) 通过 24 个顶层 Go 测试与 15 个子测试、vet/race、JS 语法、HA HTTP fixture、真实 CI runner 私网 HTTP 回源（必须 HTTPS 协议声明）、UI 保存/回滚与生命周期模拟。产物 [17526693153](https://github.com/liu770172149/Watch6Bridge/actions/runs/51011914192/artifacts/17526693153)，未签名 `Watch6Gateway-0.1.0-3-x86-unsigned.fpk`，SHA-256 `7b0dc785ecc1e0b7464eeb1a6384e3f0313fe2f3c7ef31e31a85f5be27e43eea`。已下载验证 manifest、向导、UI、app.tgz 校验和、独立 ELF 一致；仍未在真实飞牛/Lucky/HA 或 WATCH 6 上验收。
