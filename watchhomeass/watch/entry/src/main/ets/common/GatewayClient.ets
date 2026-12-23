@@ -46,8 +46,14 @@ interface RawHttpResult {
   body: string;
 }
 
+interface RetryWaiter {
+  id: number;
+  resolve: () => void;
+}
+
 export class GatewayClient {
   private active: http.HttpRequest[] = [];
+  private retryTimers: RetryWaiter[] = [];
 
   cancelAll(): void {
     const snapshot: http.HttpRequest[] = this.active.slice();
@@ -59,6 +65,26 @@ export class GatewayClient {
         // Ignore already destroyed requests.
       }
     }
+    const timers: RetryWaiter[] = this.retryTimers.slice();
+    this.retryTimers = [];
+    for (let i: number = 0; i < timers.length; i++) {
+      clearTimeout(timers[i].id);
+      timers[i].resolve();
+    }
+  }
+
+  private sleepRetry(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      const id: number = setTimeout((): void => {
+        const idx: number = this.retryTimers.findIndex((w: RetryWaiter): boolean => w.id === id);
+        if (idx >= 0) {
+          this.retryTimers.splice(idx, 1);
+        }
+        resolve();
+      }, ms);
+      const waiter: RetryWaiter = { id: id, resolve: resolve };
+      this.retryTimers.push(waiter);
+    });
   }
 
   private removeActive(req: http.HttpRequest): void {
@@ -119,12 +145,7 @@ export class GatewayClient {
       if (!error.networkError || !isStillValid()) {
         throw error;
       }
-      await new Promise<void>((resolve: () => void): void => {
-        const timer: number = setTimeout((): void => {
-          clearTimeout(timer);
-          resolve();
-        }, 400);
-      });
+      await this.sleepRetry(400);
       if (!isStillValid()) {
         throw error;
       }

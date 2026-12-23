@@ -9,6 +9,7 @@ export struct SettingsView {
   @StorageProp('lastSyncText') lastSyncText: string = '--:--:--';
   @StorageProp('lastLatencyMs') lastLatencyMs: number = 0;
   @StorageProp('networkOnline') networkOnline: boolean = true;
+  @StorageProp('credentialBlocked') credentialBlocked: boolean = false;
 
   @State confirmUnpair: boolean = false;
   @State working: boolean = false;
@@ -118,7 +119,30 @@ export struct SettingsView {
               .width('100%')
           }
 
-          if (!this.confirmUnpair) {
+          if (this.credentialBlocked) {
+            Column({ space: 6 }) {
+              Text('本机安全凭据读取或清理未完成，需先清除本机记录')
+                .fontSize(11)
+                .fontColor('#FCD34D')
+                .textAlign(TextAlign.Center)
+                .width('100%')
+
+              Button(this.working ? '清理中' : '重试清除本机凭据')
+                .fontSize(12)
+                .fontColor('#FCD34D')
+                .backgroundColor('#3B2F18')
+                .width('100%')
+                .height(36)
+                .enabled(!this.working)
+                .onClick((): void => {
+                  this.doForceClear();
+                })
+            }
+            .width('100%')
+            .padding(8)
+            .backgroundColor('#1E1719')
+            .borderRadius(14)
+          } else if (!this.confirmUnpair) {
             Button('解除配对')
               .fontSize(13)
               .fontColor('#FCA5A5')
@@ -184,18 +208,20 @@ export struct SettingsView {
             .borderRadius(14)
           }
 
-          Button('返回仪表盘')
-            .fontSize(12)
-            .fontColor('#E2E8F0')
-            .backgroundColor('#232933')
-            .width('100%')
-            .height(34)
-            .enabled(!this.working)
-            .onClick((): void => {
-              appController.backToDashboard();
-            })
+          if (!this.credentialBlocked) {
+            Button('返回仪表盘')
+              .fontSize(12)
+              .fontColor('#E2E8F0')
+              .backgroundColor('#232933')
+              .width('100%')
+              .height(34)
+              .enabled(!this.working)
+              .onClick((): void => {
+                appController.backToDashboard();
+              })
+          }
 
-          Text('腕上智控 0.1.1-dev')
+          Text('腕上智控 0.1.2-dev')
             .fontSize(10)
             .fontColor('#64748B')
             .margin({ top: 2 })

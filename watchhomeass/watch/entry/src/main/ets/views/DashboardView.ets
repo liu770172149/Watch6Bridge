@@ -8,6 +8,18 @@ import {
 
 const HOLD_STEP_MS: number = 40;
 
+function cardRenderKey(item: CardItem): string {
+  return `${item.id}|${item.type}|${item.title}|${item.icon}|${item.risk}|${item.available ? '1' : '0'}|${item.state}|${item.subtitle}`;
+}
+
+function groupRenderKey(group: CardGroup): string {
+  const parts: string[] = [];
+  for (let i: number = 0; i < group.items.length; i++) {
+    parts.push(cardRenderKey(group.items[i]));
+  }
+  return `${group.id}|${group.title}|${parts.join(';')}`;
+}
+
 @Component
 export struct DashboardView {
   @StorageProp('groups') groups: CardGroup[] = [];
@@ -16,7 +28,7 @@ export struct DashboardView {
   @StorageProp('refreshing') refreshing: boolean = false;
   @StorageProp('networkOnline') networkOnline: boolean = true;
   @StorageProp('busyActionId') busyActionId: string = '';
-  @StorageProp('pendingUnresolved') pendingUnresolved: boolean = false;
+  @StorageProp('pendingUnresolved') @Watch('onPendingChanged') pendingUnresolved: boolean = false;
   @StorageProp('busyStatusText') busyStatusText: string = '';
   @StorageProp('bannerText') bannerText: string = '';
   @StorageProp('bannerKind') bannerKind: string = 'info';
@@ -24,6 +36,8 @@ export struct DashboardView {
 
   @State holdingId: string = '';
   @State holdProgress: number = 0;
+  @State confirmClearPending: boolean = false;
+  @State clearingPending: boolean = false;
 
   private listScroller: Scroller = new Scroller();
   private crownAccum: number = 0;
@@ -37,10 +51,30 @@ export struct DashboardView {
 
   aboutToDisappear(): void {
     this.cancelHold();
+    this.confirmClearPending = false;
   }
 
   onCancelHold(): void {
     this.cancelHold();
+  }
+
+  onPendingChanged(): void {
+    if (!this.pendingUnresolved) {
+      this.confirmClearPending = false;
+    }
+  }
+
+  private async doClearPending(): Promise<void> {
+    if (this.clearingPending) {
+      return;
+    }
+    this.clearingPending = true;
+    try {
+      await appController.acknowledgeUnresolvedOperation();
+    } finally {
+      this.clearingPending = false;
+      this.confirmClearPending = false;
+    }
   }
 
   private cancelHold(): void {
@@ -319,10 +353,62 @@ export struct DashboardView {
             .alignItems(VerticalAlign.Center)
 
             if (this.pendingUnresolved && this.busyActionId.length === 0) {
-              Text('上次操作未确认 · 点击刷新核对')
-                .fontSize(11)
-                .fontColor('#FBBF24')
-                .textAlign(TextAlign.Center)
+              Column({ space: 5 }) {
+                Text('上次操作未确认 · 点击刷新核对')
+                  .fontSize(11)
+                  .fontColor('#FBBF24')
+                  .textAlign(TextAlign.Center)
+                  .width('100%')
+
+                if (!this.confirmClearPending) {
+                  Button('已核对设备，解除锁定')
+                    .fontSize(11)
+                    .fontColor('#FCD34D')
+                    .backgroundColor('#3B2F18')
+                    .height(28)
+                    .width('100%')
+                    .enabled(!this.refreshing && !this.clearingPending)
+                    .onClick((): void => {
+                      this.confirmClearPending = true;
+                    })
+                } else {
+                  Text('仅清除本机记录，不会重发指令')
+                    .fontSize(10)
+                    .fontColor('#CBD5E1')
+                    .textAlign(TextAlign.Center)
+                    .width('100%')
+
+                  Row({ space: 6 }) {
+                    Button('取消')
+                      .fontSize(11)
+                      .fontColor('#E2E8F0')
+                      .backgroundColor('#272C35')
+                      .height(28)
+                      .layoutWeight(1)
+                      .enabled(!this.clearingPending)
+                      .onClick((): void => {
+                        this.confirmClearPending = false;
+                      })
+
+                    Button(this.clearingPending ? '解除中' : '确认解除')
+                      .fontSize(11)
+                      .fontColor('#061214')
+                      .fontWeight(FontWeight.Medium)
+                      .backgroundColor('#F59E0B')
+                      .height(28)
+                      .layoutWeight(1)
+                      .enabled(!this.clearingPending && !this.refreshing)
+                      .onClick((): void => {
+                        this.doClearPending();
+                      })
+                  }
+                  .width('100%')
+                }
+              }
+              .width('100%')
+              .padding(8)
+              .backgroundColor('#1E1A14')
+              .borderRadius(12)
             }
             if (this.bannerText.length > 0) {
               Text(this.bannerText)
@@ -367,11 +453,11 @@ export struct DashboardView {
 
                 ForEach(group.items, (item: CardItem) => {
                   this.renderCard(item)
-                }, (item: CardItem): string => JSON.stringify(item))
+                }, (item: CardItem): string => cardRenderKey(item))
               }
               .width('100%')
             }
-          }, (group: CardGroup): string => `${group.id}:${group.title}:${JSON.stringify(group.items)}`)
+          }, (group: CardGroup): string => groupRenderKey(group))
         }
 
         // Bottom settings entry

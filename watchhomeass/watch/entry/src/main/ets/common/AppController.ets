@@ -122,6 +122,18 @@ export class AppController {
     AppStorage.setOrCreate('gatewayShortId', '--');
     AppStorage.setOrCreate('cancelHoldTick', 0);
     AppStorage.setOrCreate('pendingUnresolved', false);
+    AppStorage.setOrCreate('credentialBlocked', false);
+  }
+
+  private setCredentialBlocked(blocked: boolean): void {
+    this.credentialBlocked = blocked;
+    AppStorage.setOrCreate('credentialBlocked', blocked);
+  }
+
+  private startNetMonitor(): void {
+    this.netMonitor.start((online: boolean): void => {
+      AppStorage.setOrCreate('networkOnline', online);
+    });
   }
 
   async bootstrap(): Promise<void> {
@@ -130,10 +142,7 @@ export class AppController {
     }
     this.initialized = true;
     this.initAppStorageDefaults();
-
-    this.netMonitor.start((online: boolean): void => {
-      AppStorage.setOrCreate('networkOnline', online);
-    });
+    this.startNetMonitor();
 
     const ctx = CtxHolder.ctx;
     let savedUrl: string = '';
@@ -151,7 +160,7 @@ export class AppController {
         throw new Error('应用存储未初始化');
       }
       if (await PrefsStore.loadCredentialClearPending(ctx)) {
-        this.credentialBlocked = true;
+        this.setCredentialBlocked(true);
         await this.forceClearLocalCredential();
         return;
       }
@@ -164,7 +173,7 @@ export class AppController {
       }
     } catch (_) {
       hilog.warn(0x0001, TAG, 'credential load failed on startup');
-      this.credentialBlocked = true;
+      this.setCredentialBlocked(true);
       AppStorage.setOrCreate('stage', 'settings');
       this.showBanner('读取本机安全存储失败，请重试清理或重启应用', 'error', 0);
       return;
@@ -186,7 +195,7 @@ export class AppController {
     this.cancelTimersAndHttp();
     this.cred = null;
     this.cards = [];
-    this.credentialBlocked = false;
+    this.setCredentialBlocked(false);
     AppStorage.setOrCreate('pendingUnresolved', false);
     this.fetchedAtMs = 0;
     this.revision = 0;
@@ -302,12 +311,15 @@ export class AppController {
 
   onForeground(): void {
     this.inForeground = true;
-    this.netMonitor.refreshState();
+    if (this.initialized) {
+      this.startNetMonitor();
+    }
     this.resumeDashboard().catch((): void => {});
   }
 
   onBackground(): void {
     this.inForeground = false;
+    this.netMonitor.stop();
     this.suspendRequests();
   }
 
@@ -697,7 +709,7 @@ export class AppController {
       } else {
         await this.clearPendingInPrefs();
         if (this.actionValid(c, token)) {
-          this.showOperationResult(resp.operation.status, resp.operation.message);
+          this.showOperationResult(resp.operation.status, resp.operation.code, resp.operation.message);
         }
       }
     } catch (error) {
@@ -787,12 +799,56 @@ export class AppController {
     }
   }
 
-  private showOperationResult(status: string, message: string): void {
+  async acknowledgeUnresolvedOperation(): Promise<boolean> {
+    const c: StoredCredential | null = this.cred;
+    if (c === null || !this.isDashboardActive() || this.actionWorking || this.credentialWorking ||
+      this.credentialClearing || AppStorage.get<boolean>('refreshing') === true ||
+      AppStorage.get<boolean>('pendingUnresolved') !== true) {
+      return false;
+    }
+    this.actionWorking = true;
+    const token: number = this.actionGuard.bump();
+    this.setBusy('', '解除未决锁定…');
+    let cleared: boolean = false;
+    try {
+      await this.clearPendingInPrefs();
+      cleared = true;
+      if (this.actionValid(c, token)) {
+        this.showBanner('已清除本机未决记录，请确认实际设备状态', 'info', 4000);
+      }
+      return true;
+    } catch (_) {
+      if (this.actionValid(c, token)) {
+        this.setUnresolved('清除本机未决记录失败，请重试');
+      }
+      return false;
+    } finally {
+      const shouldRefresh: boolean = cleared && this.actionValid(c, token);
+      this.finishAction();
+      if (shouldRefresh && this.isDashboardActive()) {
+        await this.refreshDashboard(false);
+      }
+    }
+  }
+
+  private showOperationResult(status: string, code: string, message: string): void {
     if (status === 'succeeded') {
       const msg: string = message.length > 0 && message !== 'state confirmed' ? message : '操作已确认';
       this.showBanner(msg, 'success', 3000);
     } else if (status === 'failed') {
-      this.showBanner('操作失败，请检查设备状态', 'error', 4000);
+      if (code === 'state_mismatch') {
+        this.showBanner('设备状态已变化，已自动刷新', 'warn', 4000);
+      } else if (code === 'upstream_auth_error') {
+        this.showBanner('网关连接 HA 鉴权失败，请检查飞牛配置', 'error', 4500);
+      } else if (code === 'provider_unavailable') {
+        this.showBanner('上游服务暂不可用，请稍后重试', 'error', 4500);
+      } else if (code === 'upstream_rejected') {
+        this.showBanner('上游拒绝执行，请检查设备与权限', 'error', 4500);
+      } else if (code === 'upstream_read_error') {
+        this.showBanner('读取设备状态失败，未执行操作', 'error', 4500);
+      } else {
+        this.showBanner('操作失败，请检查设备状态', 'error', 4000);
+      }
     } else {
       this.showBanner('网关已结束核对，但结果未知，请检查实际设备状态', 'warn', 6000);
     }
@@ -822,7 +878,7 @@ export class AppController {
       }
       await this.clearPendingInPrefs();
       if (this.actionValid(c, token)) {
-        this.showOperationResult(result.status, result.message);
+        this.showOperationResult(result.status, result.code, result.message);
       }
     } catch (error) {
       if (!this.actionValid(c, token)) {
@@ -857,7 +913,7 @@ export class AppController {
       return false;
     }
     this.credentialClearing = true;
-    this.credentialBlocked = true;
+    this.setCredentialBlocked(true);
     this.suspendRequests();
     AppStorage.setOrCreate('stage', 'settings');
     const ctx = CtxHolder.ctx;

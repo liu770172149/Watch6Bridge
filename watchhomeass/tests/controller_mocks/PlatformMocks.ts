@@ -19,9 +19,14 @@ export class CtxHolder { static ctx: common.Context | null = {}; }
 export const hilog = { warn: (..._args: unknown[]) => {} };
 export const Haptics = { tapConfirm: () => {} };
 export class NetworkMonitor {
-  start(cb: (online: boolean) => void): void { cb(true); }
+  start(cb: (online: boolean) => void): void {
+    hooks.netMonitorStarts += 1;
+    cb(true);
+  }
   refreshState(): void {}
-  stop(): void {}
+  stop(): void {
+    hooks.netMonitorStops += 1;
+  }
 }
 
 export namespace http {
@@ -73,7 +78,9 @@ export const hooks = {
   assetClearError: false,
   assetClear: async (): Promise<void> => {},
   assetSave: async (): Promise<void> => {},
-  credential: null as StoredCredential | null
+  credential: null as StoredCredential | null,
+  netMonitorStarts: 0,
+  netMonitorStops: 0
 };
 let uuidN = 0;
 export function generateUuidV4(): string {
@@ -103,4 +110,6 @@ export function resetMocks(): void {
   hooks.assetClear = async () => {};
   hooks.assetSave = async () => {};
   hooks.credential = null;
+  hooks.netMonitorStarts = 0;
+  hooks.netMonitorStops = 0;
 }

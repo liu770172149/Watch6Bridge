@@ -232,6 +232,7 @@ async function main(): Promise<void> {
   hooks.assetClearError = true;
   expect(await app.forceClearLocalCredential(), false, 'failed clear reported');
   expect(AppStorage.get('stage'), 'settings', 'failed clear remains settings');
+  expect(AppStorage.get('credentialBlocked'), true, 'credentialBlocked exposed to SettingsView');
   expect(prefs.get('credential_clear_pending'), true, 'delete intent persisted');
   app.backToDashboard();
   expect(AppStorage.get('stage'), 'settings', 'no dashboard revival');
@@ -239,11 +240,89 @@ async function main(): Promise<void> {
   const recreated = new AppController();
   await recreated.bootstrap();
   expect(AppStorage.get('stage'), 'settings', 'restart blocks old credential');
+  expect(AppStorage.get('credentialBlocked'), true, 'restart exposes credentialBlocked');
   hooks.assetClearError = false;
   expect(await recreated.forceClearLocalCredential(), true, 'retry succeeds');
   expect(hooks.credential, null, 'asset absent');
+  expect(AppStorage.get('credentialBlocked'), false, 'credentialBlocked cleared after removal');
   expect(AppStorage.get('stage'), 'pair', 'only confirmed removal returns pair');
   recreated.onDestroy();
+
+  // P1-1: Permanent 404 / corrupted pending_operation can be manually acknowledged without re-POST.
+  app = await setup();
+  postReply = async () => ({ responseCode: 504, result: '<html>timeout</html>' });
+  queryReply = async () => json(404, { ...base, code: 'not_found' });
+  await app.dispatchCardAction(low);
+  expect(posts.length, 1, 'initial ambiguous POST sent once');
+  expect(AppStorage.get('pendingUnresolved'), true, '404 retains unresolved lock');
+  hooks.prefsError = true;
+  expect(await app.acknowledgeUnresolvedOperation(), false, 'ack failure keeps lock');
+  expect(AppStorage.get('pendingUnresolved'), true, 'lock retained on prefs failure');
+  hooks.prefsError = false;
+  expect(await app.acknowledgeUnresolvedOperation(), true, 'manual ack clears permanent 404 lock');
+  expect(pending(), null, 'pending_operation removed after manual ack');
+  expect(AppStorage.get('pendingUnresolved'), false, 'unresolved flag cleared');
+  expect(posts.length, 1, 'manual ack never reposts action');
+  postReply = async (id, action) => op(id, action);
+  await app.dispatchCardAction(low);
+  expect(posts.length, 2, 'new action succeeds after manual ack');
+  app.onDestroy();
+
+  // P1-1 corrupted prefs record can also be cleared via acknowledgeUnresolvedOperation.
+  app = await setup();
+  prefs.set('pending_operation', '{corrupted-json');
+  await app.refreshDashboard(true);
+  expect(AppStorage.get('pendingUnresolved'), true, 'corrupted record locks dashboard');
+  expect(await app.acknowledgeUnresolvedOperation(), true, 'corrupted record cleared via manual ack');
+  expect(pending(), null, 'corrupted pending_operation deleted');
+  expect(AppStorage.get('pendingUnresolved'), false, 'unlocked after corrupted record cleared');
+  app.onDestroy();
+
+  // P2-1: Persisted gateway failure codes surface actionable user banners.
+  for (const tc of [
+    { code: 'state_mismatch', status: 409, snippet: '设备状态已变化', kind: 'warn' },
+    { code: 'upstream_auth_error', status: 502, snippet: 'HA 鉴权失败', kind: 'error' },
+    { code: 'provider_unavailable', status: 503, snippet: '上游服务暂不可用', kind: 'error' },
+  ]) {
+    app = await setup();
+    postReply = async (id, action) => op(id, action, 'failed', tc.code, tc.status);
+    await app.dispatchCardAction(low);
+    const banner = String(AppStorage.get('bannerText') ?? '');
+    expect(banner.includes(tc.snippet), true, 'banner preserves ' + tc.code + ' message');
+    expect(AppStorage.get('bannerKind'), tc.kind, 'banner kind for ' + tc.code);
+    app.onDestroy();
+  }
+
+  // P2-3: NetworkMonitor stops on background and restarts on foreground.
+  app = await setup();
+  const startsBefore = hooks.netMonitorStarts;
+  const stopsBefore = hooks.netMonitorStops;
+  app.onBackground();
+  expect(hooks.netMonitorStops, stopsBefore + 1, 'network monitor stops on background');
+  app.onForeground();
+  expect(hooks.netMonitorStarts, startsBefore + 1, 'network monitor restarts on foreground');
+  app.onDestroy();
+
+  // P2-4: GatewayClient retry sleep timer is cancelled immediately on background without second GET.
+  app = await setup();
+  let dashCalls = 0;
+  const origHttp = hooks.http;
+  hooks.http = async (url, opts) => {
+    if (new URL(url).pathname.endsWith('/dashboard')) {
+      dashCalls++;
+      throw Error('transient net fail');
+    }
+    return await origHttp(url, opts);
+  };
+  const t0 = Date.now();
+  const refreshPromise = app.refreshDashboard(false);
+  await until(() => dashCalls === 1);
+  await new Promise<void>(r => setTimeout(r, 20));
+  app.onBackground();
+  await refreshPromise;
+  expect(Date.now() - t0 < 250, true, 'retry sleep cancelled immediately without waiting 400ms');
+  expect(dashCalls, 1, 'cancelled read retry does not fire second GET');
+  app.onDestroy();
 
   console.log('Controller regression assertions passed: ' + passed);
 }
