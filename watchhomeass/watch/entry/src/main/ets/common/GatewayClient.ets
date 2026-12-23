@@ -215,6 +215,10 @@ export class GatewayClient {
       payload
     );
     // 网关的持久化终态也可能使用 409/502/503；无完整记录的错误不能视为终态。
+    // 代理 504 或其他非网关协议状态即使带 JSON 也必须重新核对。
+    if (![200, 202, 409, 502, 503].includes(res.status)) {
+      throw this.toHttpError(res);
+    }
     try {
       return parseActionResponse(res.body);
     } catch (_) {

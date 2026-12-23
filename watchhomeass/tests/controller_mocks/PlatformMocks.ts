@@ -71,6 +71,7 @@ export const hooks = {
   prefsError: false,
   randomError: false,
   assetClearError: false,
+  assetClear: async (): Promise<void> => {},
   assetSave: async (): Promise<void> => {},
   credential: null as StoredCredential | null
 };
@@ -86,6 +87,7 @@ export class CredentialStore {
     hooks.credential = cred;
   }
   static async clear(): Promise<void> {
+    await hooks.assetClear();
     if (hooks.assetClearError) throw Error('mock asset remove failure');
     hooks.credential = null;
   }
@@ -98,6 +100,7 @@ export function resetMocks(): void {
   hooks.prefsError = false;
   hooks.randomError = false;
   hooks.assetClearError = false;
+  hooks.assetClear = async () => {};
   hooks.assetSave = async () => {};
   hooks.credential = null;
 }

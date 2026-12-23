@@ -99,7 +99,7 @@ function invalidateHAEntities(){
  renderHAStatus();renderGroups();
 }
 function haDraftMatchesSaved(){
- return Boolean(current&&draft&&draft.HA.BaseURL===current.config.HA.BaseURL&&!$('token').value.trim());
+ return Boolean(current&&draft&&draftHash===current.hash&&draft.HA.BaseURL===current.config.HA.BaseURL&&!$('token').value.trim());
 }
 async function loadHAEntities(notify=false){
  if(haState.loading||!haDraftMatchesSaved())return;

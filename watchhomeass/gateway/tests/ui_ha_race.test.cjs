@@ -26,7 +26,7 @@ run(`
   renderHAStatus = () => {};
   api = path => { if (path !== 'ha-entities') throw Error('unexpected route'); calls++; return responses.shift().promise; };
   current = { hash: 'a', config: { HA: { BaseURL: 'https://a.example.invalid' }, Groups: [] } };
-  draft = clone(current.config);
+  draft = clone(current.config); draftHash=current.hash;
 `);
 function deferred() {
   let resolve, reject;
@@ -39,7 +39,7 @@ function entities(id) { return { configured: true, entities: [{ entityId: id }] 
   context.responses.push(old, next);
   const first = run('loadHAEntities(false)');
   assert.equal(run('haState.loading'), true);
-  run(`invalidateHAEntities(); current.hash='b'; current.config.HA.BaseURL='https://b.example.invalid'; draft=clone(current.config);`);
+  run(`invalidateHAEntities(); current.hash='b'; current.config.HA.BaseURL='https://b.example.invalid'; draft=clone(current.config); draftHash=current.hash;`);
   const second = run('loadHAEntities(false)');
   assert.equal(context.calls, 2, 'old request must not block new generation');
   next.resolve(entities('switch.mock_b'));
@@ -51,7 +51,7 @@ function entities(id) { return { configured: true, entities: [{ entityId: id }] 
   // A late rejection cannot erase the current successful list or surface stale error.
   const a = deferred(), b = deferred(); context.responses.push(a,b);
   const older = run('loadHAEntities(false)');
-  run("invalidateHAEntities(); current.hash='c'; draft=clone(current.config);");
+  run("invalidateHAEntities(); current.hash='c'; draft=clone(current.config); draftHash=current.hash;");
   const newer = run('loadHAEntities(false)');
   b.resolve(entities('switch.mock_c')); await newer;
   a.reject(Error('old host offline')); await older;
@@ -63,7 +63,7 @@ function entities(id) { return { configured: true, entities: [{ entityId: id }] 
   await run('loadHAEntities(false)');
   assert.equal(run('haState.entities.length'), 0);
   assert.equal(context.calls, 4);
-  run("draft=clone(current.config); $('token').value='synthetic'; invalidateHAEntities();");
+  run("draft=clone(current.config); draftHash=current.hash; $('token').value='synthetic'; invalidateHAEntities();");
   await run('loadHAEntities(false)');
   assert.equal(context.calls, 4);
   console.log('HA entity-generation regression passed: old success, old failure, unsaved URL and Token');

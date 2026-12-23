@@ -164,6 +164,15 @@ async function main(): Promise<void> {
     app.onDestroy();
   }
 
+  // A proxy 504 with a seemingly valid body is not a gateway terminal receipt.
+  app = await setup();
+  postReply = async (id, action) => op(id, action, 'succeeded', 'confirmed', 504);
+  queryReply = async id => op(id);
+  await app.dispatchCardAction(low);
+  expect(queries.length, 1, '504 body independently rechecked');
+  expect(posts.length, 1, '504 body never reposted');
+  app.onDestroy();
+
   // Real persisted error envelope is terminal even if response has a business HTTP error.
   app = await setup();
   postReply = async (id, action) => op(id, action, 'failed', 'upstream_rejected', 502);
@@ -201,6 +210,20 @@ async function main(): Promise<void> {
   app.onBackground(); assetSave.resolve();
   expect((await pair).length > 0, true, 'cancelled pair reports error');
   expect(hooks.credential, null, 'cancelled pair asset removed');
+  app.onDestroy();
+
+  // A verified 401 on dashboard auto-clears. Local cleanup cannot overlap that async removal.
+  app = await setup();
+  const clear = deferred<void>();
+  hooks.assetClear = () => clear.promise;
+  hooks.http = async () => json(401, { ...base, code: 'unauthorized' });
+  const expired = app.refreshDashboard(false);
+  await until(() => prefs.get('credential_clear_pending') === true);
+  expect(await app.forceClearLocalCredential(), false, 'auto-clear owns credential removal');
+  expect((await app.unpair()).ok, false, 'manual unpair blocked during auto-clear');
+  clear.resolve();
+  await expired;
+  expect(AppStorage.get('stage'), 'pair', 'auto-clear completes');
   app.onDestroy();
 
   // Failed secure delete must not say success, and persisted tombstone blocks restart.

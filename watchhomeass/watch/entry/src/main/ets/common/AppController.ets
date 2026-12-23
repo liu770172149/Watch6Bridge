@@ -96,6 +96,7 @@ export class AppController {
   private actionGuard: GenerationGuard = new GenerationGuard();
   private actionWorking: boolean = false;
   private credentialWorking: boolean = false;
+  private credentialClearing: boolean = false;
   private credentialBlocked: boolean = false;
   private resumeRequested: boolean = false;
   private dashboardEpoch: number = 0;
@@ -328,7 +329,7 @@ export class AppController {
   }
 
   backToDashboard(): void {
-    if (this.credentialWorking || this.credentialBlocked || this.cred === null) {
+    if (this.credentialWorking || this.credentialClearing || this.credentialBlocked || this.cred === null) {
       this.showBanner('请先完成本机凭据清理', 'warn', 6000);
       return;
     }
@@ -346,11 +347,18 @@ export class AppController {
     if (this.credentialWorking || this.credentialBlocked || !this.inForeground) {
       return { ok: false, message: '当前无法测试连接', latencyMs: 0 };
     }
+    this.credentialWorking = true;
     AppStorage.setOrCreate('lastServerUrl', normalized);
-
     const token: number = this.guard.bump();
     const startMs: number = Date.now();
     try {
+      const ctx = CtxHolder.ctx;
+      if (ctx !== null) {
+        await PrefsStore.saveLastServerUrl(ctx, normalized);
+      }
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        return { ok: false, message: '连接测试已取消', latencyMs: 0 };
+      }
       const h: HealthData = await this.client.getHealth(normalized, (): boolean => this.guard.isCurrent(token));
       if (!this.guard.isCurrent(token) || !this.inForeground) {
         return { ok: false, message: '连接测试已取消', latencyMs: 0 };
@@ -361,6 +369,8 @@ export class AppController {
     } catch (error) {
       const apiErr: ApiErrorInfo = toApiError(error as Object);
       return { ok: false, message: mapUserErrorMessage(apiErr, 'health'), latencyMs: 0 };
+    } finally {
+      this.credentialWorking = false;
     }
   }
 
@@ -755,6 +765,9 @@ export class AppController {
         return;
       }
       if (pending === null) {
+        if (AppStorage.get<boolean>('pendingUnresolved') === true) {
+          this.showBanner('本机无未决操作记录', 'info', 3000);
+        }
         AppStorage.setOrCreate('pendingUnresolved', false);
         return;
       }
@@ -840,6 +853,10 @@ export class AppController {
 
   // 删除前持久化清理标志；若删除失败，下次启动必须重新清理而非恢复旧会话。
   private async deleteLocalCredential(notice: string): Promise<boolean> {
+    if (this.credentialClearing) {
+      return false;
+    }
+    this.credentialClearing = true;
     this.credentialBlocked = true;
     this.suspendRequests();
     AppStorage.setOrCreate('stage', 'settings');
@@ -857,11 +874,13 @@ export class AppController {
     } catch (_) {
       this.showBanner('本机凭据或记录清理失败，请在设置中重试', 'error', 0);
       return false;
+    } finally {
+      this.credentialClearing = false;
     }
   }
 
   async unpair(): Promise<UnpairOutcome> {
-    if (this.actionWorking || this.credentialWorking) {
+    if (this.actionWorking || this.credentialWorking || this.credentialClearing) {
       return { ok: false, message: '正在结束前一次请求，请稍后重试', remoteUnreachable: false };
     }
     this.credentialWorking = true;
@@ -886,7 +905,7 @@ export class AppController {
   }
 
   async forceClearLocalCredential(): Promise<boolean> {
-    if (this.actionWorking || this.credentialWorking) {
+    if (this.actionWorking || this.credentialWorking || this.credentialClearing) {
       return false;
     }
     this.credentialWorking = true;
