@@ -1,0 +1,20 @@
+{
+  "string": [
+    {
+      "name": "app_name",
+      "value": "腕上智控"
+    },
+    {
+      "name": "module_desc",
+      "value": "WATCH 6 独立家庭与飞牛控制台"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "腕上智控主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "腕上智控"
+    }
+  ]
+}

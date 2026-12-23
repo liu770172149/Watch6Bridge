@@ -1,0 +1,241 @@
+import { http } from '@kit.NetworkKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import {
+  ActionResponseData,
+  ApiErrorInfo,
+  CardItem,
+  DashboardData,
+  ErrorEnvelope,
+  HealthData,
+  PairData
+} from '../protocol/Models';
+import {
+  buildActionRequestBody,
+  buildPairRequestBody,
+  parseActionResponse,
+  parseDashboardResponse,
+  parseErrorEnvelope,
+  parseHealthResponse,
+  parseOperationEnvelope,
+  parsePairResponse
+} from '../protocol/Parser';
+import { normalizeServerUrl } from '../protocol/ServerUrl';
+import { isUuidV4 } from '../protocol/Uuid';
+
+const TAG: string = 'WatchHomeAssHttp';
+const CONNECT_TIMEOUT_MS: number = 5000;
+const READ_TIMEOUT_MS: number = 5000;
+
+export class GatewayApiError extends Error implements ApiErrorInfo {
+  httpStatus: number;
+  code: string;
+  gatewayId: string;
+  networkError: boolean;
+
+  constructor(httpStatus: number, code: string, gatewayId: string, networkError: boolean, message: string) {
+    super(message);
+    this.httpStatus = httpStatus;
+    this.code = code;
+    this.gatewayId = gatewayId;
+    this.networkError = networkError;
+  }
+}
+
+interface RawHttpResult {
+  status: number;
+  body: string;
+}
+
+export class GatewayClient {
+  private active: http.HttpRequest[] = [];
+
+  cancelAll(): void {
+    const snapshot: http.HttpRequest[] = this.active.slice();
+    this.active = [];
+    for (let i: number = 0; i < snapshot.length; i++) {
+      try {
+        snapshot[i].destroy();
+      } catch (_) {
+        // Ignore already destroyed requests.
+      }
+    }
+  }
+
+  private removeActive(req: http.HttpRequest): void {
+    const idx: number = this.active.indexOf(req);
+    if (idx >= 0) {
+      this.active.splice(idx, 1);
+    }
+  }
+
+  private async sendOnce(
+    url: string,
+    method: http.RequestMethod,
+    headers: Record<string, string>,
+    body?: string
+  ): Promise<RawHttpResult> {
+    const req: http.HttpRequest = http.createHttp();
+    this.active.push(req);
+    try {
+      const resp = await req.request(url, {
+        method: method,
+        header: headers,
+        extraData: body,
+        connectTimeout: CONNECT_TIMEOUT_MS,
+        readTimeout: READ_TIMEOUT_MS,
+        maxRedirects: 0,
+        usingCache: false,
+        expectDataType: http.HttpDataType.STRING
+      });
+      const text: string = typeof resp.result === 'string' ? resp.result : '';
+      return { status: resp.responseCode, body: text };
+    } catch (_) {
+      hilog.warn(0x0001, TAG, 'http transport failed method=%{public}s', `${method}`);
+      throw new GatewayApiError(0, 'network_error', '', true, '网络或证书校验失败');
+    } finally {
+      this.removeActive(req);
+      try {
+        req.destroy();
+      } catch (_) {
+        // Ignore cleanup errors.
+      }
+    }
+  }
+
+  private async sendReadWithRetry(
+    url: string,
+    headers: Record<string, string>,
+    isStillValid: () => boolean
+  ): Promise<RawHttpResult> {
+    try {
+      return await this.sendOnce(url, http.RequestMethod.GET, headers);
+    } catch (error) {
+      if (!(error instanceof GatewayApiError) || !error.networkError || !isStillValid()) {
+        throw error;
+      }
+      await new Promise<void>((resolve: () => void): void => {
+        const timer: number = setTimeout((): void => {
+          clearTimeout(timer);
+          resolve();
+        }, 400);
+      });
+      if (!isStillValid()) {
+        throw error;
+      }
+      return await this.sendOnce(url, http.RequestMethod.GET, headers);
+    }
+  }
+
+  private toHttpError(res: RawHttpResult): GatewayApiError {
+    const env: ErrorEnvelope = parseErrorEnvelope(res.body);
+    return new GatewayApiError(res.status, env.code, env.gatewayId, false, `HTTP ${res.status}`);
+  }
+
+  async getHealth(serverUrl: string, isStillValid: () => boolean): Promise<HealthData> {
+    const base: string = normalizeServerUrl(serverUrl);
+    const headers: Record<string, string> = {
+      'Accept': 'application/json'
+    };
+    const res: RawHttpResult = await this.sendReadWithRetry(`${base}/watch/v1/health`, headers, isStillValid);
+    if (res.status !== 200) {
+      throw this.toHttpError(res);
+    }
+    return parseHealthResponse(res.body);
+  }
+
+  async pair(serverUrl: string, pairCode: string, deviceId: string, deviceName: string): Promise<PairData> {
+    const base: string = normalizeServerUrl(serverUrl);
+    const payload: string = buildPairRequestBody(pairCode, deviceId, deviceName);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json'
+    };
+    // Write endpoint: strictly 0 automatic retries.
+    const res: RawHttpResult = await this.sendOnce(`${base}/watch/v1/pair`, http.RequestMethod.POST, headers, payload);
+    if (res.status !== 200) {
+      throw this.toHttpError(res);
+    }
+    return parsePairResponse(res.body);
+  }
+
+  async unpair(serverUrl: string, token: string): Promise<void> {
+    const base: string = normalizeServerUrl(serverUrl);
+    const headers: Record<string, string> = {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/json'
+    };
+    const res: RawHttpResult = await this.sendOnce(`${base}/watch/v1/pair`, http.RequestMethod.DELETE, headers);
+    if (res.status !== 200) {
+      throw this.toHttpError(res);
+    }
+  }
+
+  async getDashboard(serverUrl: string, token: string, isStillValid: () => boolean): Promise<DashboardData> {
+    const base: string = normalizeServerUrl(serverUrl);
+    const headers: Record<string, string> = {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/json'
+    };
+    const res: RawHttpResult = await this.sendReadWithRetry(`${base}/watch/v1/dashboard`, headers, isStillValid);
+    if (res.status !== 200) {
+      throw this.toHttpError(res);
+    }
+    return parseDashboardResponse(res.body);
+  }
+
+  async executeAction(
+    serverUrl: string,
+    token: string,
+    item: CardItem,
+    revision: number,
+    requestId: string
+  ): Promise<ActionResponseData> {
+    if (!isUuidV4(requestId)) {
+      throw new GatewayApiError(400, 'invalid_request_id', '', false, '请求标识无效');
+    }
+    const base: string = normalizeServerUrl(serverUrl);
+    const payload: string = buildActionRequestBody(item, revision);
+    const headers: Record<string, string> = {
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-Request-Id': requestId
+    };
+    // Write endpoint: strictly 0 automatic retries.
+    const res: RawHttpResult = await this.sendOnce(
+      `${base}/watch/v1/actions/${encodeURIComponent(item.id)}`,
+      http.RequestMethod.POST,
+      headers,
+      payload
+    );
+    if (res.status !== 200 && res.status !== 202) {
+      throw this.toHttpError(res);
+    }
+    return parseActionResponse(res.body);
+  }
+
+  async getOperation(
+    serverUrl: string,
+    token: string,
+    requestId: string,
+    isStillValid: () => boolean
+  ): Promise<ActionResponseData> {
+    if (!isUuidV4(requestId)) {
+      throw new GatewayApiError(400, 'invalid_request_id', '', false, '请求标识无效');
+    }
+    const base: string = normalizeServerUrl(serverUrl);
+    const headers: Record<string, string> = {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/json'
+    };
+    const res: RawHttpResult = await this.sendReadWithRetry(
+      `${base}/watch/v1/operations/${requestId}`,
+      headers,
+      isStillValid
+    );
+    if (res.status !== 200) {
+      throw this.toHttpError(res);
+    }
+    return parseOperationEnvelope(res.body);
+  }
+}

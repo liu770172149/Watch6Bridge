@@ -1,0 +1,414 @@
+import { appController } from '../common/AppController';
+import { Haptics } from '../common/Haptics';
+import { CardGroup, CardItem } from '../protocol/Models';
+import {
+  HOLD_DURATION_MS,
+  HOLD_SLIDE_CANCEL_VP,
+  formatCardStateBadge
+} from '../protocol/StateMachine';
+
+const HOLD_STEP_MS: number = 40;
+
+@Component
+export struct DashboardView {
+  @StorageProp('groups') groups: CardGroup[] = [];
+  @StorageProp('lastSyncText') lastSyncText: string = '--:--:--';
+  @StorageProp('dashboardStale') dashboardStale: boolean = false;
+  @StorageProp('refreshing') refreshing: boolean = false;
+  @StorageProp('networkOnline') networkOnline: boolean = true;
+  @StorageProp('busyActionId') busyActionId: string = '';
+  @StorageProp('busyStatusText') busyStatusText: string = '';
+  @StorageProp('bannerText') bannerText: string = '';
+  @StorageProp('bannerKind') bannerKind: string = 'info';
+  @StorageProp('cancelHoldTick') @Watch('onCancelHold') cancelHoldTick: number = 0;
+
+  @State holdingId: string = '';
+  @State holdProgress: number = 0;
+
+  private listScroller: Scroller = new Scroller();
+  private crownAccum: number = 0;
+  private holdTimer: number = -1;
+  private holdStartMs: number = 0;
+  private holdStartX: number = 0;
+  private holdStartY: number = 0;
+  private holdTriggered: boolean = false;
+  private holdItem: CardItem | null = null;
+
+  aboutToDisappear(): void {
+    this.cancelHold();
+  }
+
+  onCancelHold(): void {
+    this.cancelHold();
+  }
+
+  private cancelHold(): void {
+    if (this.holdTimer >= 0) {
+      clearInterval(this.holdTimer);
+      this.holdTimer = -1;
+    }
+    this.holdingId = '';
+    this.holdProgress = 0;
+    this.holdItem = null;
+  }
+
+  private startHold(item: CardItem, x: number, y: number): void {
+    if (this.busyActionId.length > 0 || !item.available || item.risk !== 'medium') {
+      return;
+    }
+    this.cancelHold();
+    this.holdingId = item.id;
+    this.holdProgress = 4;
+    this.holdStartMs = Date.now();
+    this.holdStartX = x;
+    this.holdStartY = y;
+    this.holdTriggered = false;
+    this.holdItem = item;
+
+    this.holdTimer = setInterval((): void => {
+      if (this.holdingId !== item.id || this.holdItem === null) {
+        this.cancelHold();
+        return;
+      }
+      const elapsed: number = Date.now() - this.holdStartMs;
+      const pct: number = Math.min(100, Math.round((elapsed * 100) / HOLD_DURATION_MS));
+      this.holdProgress = pct;
+      if (elapsed >= HOLD_DURATION_MS) {
+        const target: CardItem = this.holdItem;
+        this.holdTriggered = true;
+        this.cancelHold();
+        Haptics.tapConfirm();
+        appController.dispatchCardAction(target);
+      }
+    }, HOLD_STEP_MS);
+  }
+
+  private handleMediumTouch(item: CardItem, event: TouchEvent): void {
+    if (event.type === TouchType.Down) {
+      if (event.touches.length > 0) {
+        this.startHold(item, event.touches[0].x, event.touches[0].y);
+      }
+      return;
+    }
+    if (event.type === TouchType.Move) {
+      if (this.holdingId === item.id && event.touches.length > 0) {
+        const dx: number = Math.abs(event.touches[0].x - this.holdStartX);
+        const dy: number = Math.abs(event.touches[0].y - this.holdStartY);
+        if (dx > HOLD_SLIDE_CANCEL_VP || dy > HOLD_SLIDE_CANCEL_VP) {
+          this.cancelHold();
+        }
+      }
+      return;
+    }
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      const wasHolding: boolean = this.holdingId === item.id;
+      const elapsed: number = Date.now() - this.holdStartMs;
+      let movedLittle: boolean = false;
+      if (event.touches.length > 0) {
+        const dx: number = Math.abs(event.touches[0].x - this.holdStartX);
+        const dy: number = Math.abs(event.touches[0].y - this.holdStartY);
+        movedLittle = dx < 10 && dy < 10;
+      }
+      const triggered: boolean = this.holdTriggered;
+      this.cancelHold();
+      if (event.type === TouchType.Up && wasHolding && !triggered && movedLittle && elapsed < HOLD_DURATION_MS) {
+        appController.showBanner('请长按 0.8 秒确认执行', 'info', 2200);
+      }
+    }
+  }
+
+  private iconResource(name: string): Resource {
+    switch (name) {
+      case 'light': return $r('app.media.icon_light');
+      case 'switch': return $r('app.media.icon_switch');
+      case 'scene': return $r('app.media.icon_scene');
+      case 'temp': return $r('app.media.icon_temp');
+      case 'humidity': return $r('app.media.icon_humidity');
+      case 'cpu': return $r('app.media.icon_cpu');
+      case 'mem': return $r('app.media.icon_mem');
+      case 'disk': return $r('app.media.icon_disk');
+      case 'server': return $r('app.media.icon_server');
+      case 'power': return $r('app.media.icon_power');
+      default: return $r('app.media.icon_sensor');
+    }
+  }
+
+  private badgeBg(item: CardItem): string {
+    if (!item.available) {
+      return '#452328';
+    }
+    if (item.type === 'ha_switch' && item.state === 'on') {
+      return '#1CC9A0';
+    }
+    if (item.type === 'wol' && item.state === 'reachable') {
+      return '#1E4E46';
+    }
+    if (item.risk === 'medium') {
+      return '#3B2F18';
+    }
+    return '#2A303A';
+  }
+
+  private badgeFg(item: CardItem): string {
+    if (!item.available) {
+      return '#FCA5A5';
+    }
+    if (item.type === 'ha_switch' && item.state === 'on') {
+      return '#041614';
+    }
+    if (item.risk === 'medium') {
+      return '#FCD34D';
+    }
+    return '#E2E8F0';
+  }
+
+  private bannerColor(): string {
+    if (this.bannerKind === 'success') {
+      return '#1CC9A0';
+    }
+    if (this.bannerKind === 'warn') {
+      return '#FBBF24';
+    }
+    if (this.bannerKind === 'error') {
+      return '#F87171';
+    }
+    return '#93C5FD';
+  }
+
+  private cardSubtitle(item: CardItem): string {
+    if (this.busyActionId === item.id && this.busyStatusText.length > 0) {
+      return this.busyStatusText;
+    }
+    if (this.holdingId === item.id) {
+      return `继续按住确认 (${this.holdProgress}%)`;
+    }
+    if (item.subtitle.length > 0) {
+      return item.subtitle;
+    }
+    if (item.risk === 'medium' && item.available) {
+      return '长按 0.8s 执行';
+    }
+    return '';
+  }
+
+  @Builder
+  private renderCard(item: CardItem) {
+    Stack({ alignContent: Alignment.BottomStart }) {
+      // Crisp embedded hold progress strip at card bottom (avoids Stack auto-height 100% quirk).
+      if (this.holdingId === item.id && this.holdProgress > 0) {
+        Row()
+          .width(`${this.holdProgress}%`)
+          .height(4)
+          .backgroundColor('#F59E0B')
+          .borderRadius(2)
+      }
+
+      Row({ space: 8 }) {
+        Stack() {
+          Image(this.iconResource(item.icon))
+            .width(18)
+            .height(18)
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(item.available && item.state === 'on' ? '#163D36' : '#242933')
+
+        Column({ space: 2 }) {
+          Text(item.title)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F8FAFC')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+
+          if (this.cardSubtitle(item).length > 0) {
+            Text(this.cardSubtitle(item))
+              .fontSize(10)
+              .fontColor(this.holdingId === item.id ? '#FCD34D' : '#94A3B8')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        Text(formatCardStateBadge(item))
+          .fontSize(10)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.badgeFg(item))
+          .backgroundColor(this.badgeBg(item))
+          .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+          .borderRadius(10)
+          .maxLines(1)
+      }
+      .width('100%')
+      .padding({ left: 10, right: 10, top: 10, bottom: 10 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 54 })
+    .backgroundColor(this.holdingId === item.id ? '#242016' : '#161A20')
+    .borderRadius(18)
+    .opacity(item.available ? 1.0 : 0.62)
+    .clip(true)
+    .onClick((): void => {
+      if (item.risk === 'readonly' || item.type === 'ha_state' || item.type === 'metric_readonly') {
+        return;
+      }
+      if (item.risk === 'medium' && item.available) {
+        return;
+      }
+      appController.handleCardTap(item);
+    })
+    .onTouch((event: TouchEvent): void => {
+      if (item.risk === 'medium' && item.available) {
+        this.handleMediumTouch(item, event);
+      }
+    })
+  }
+
+  build() {
+    Column() {
+      List({ space: 8, scroller: this.listScroller }) {
+        // Top status header + manual refresh
+        ListItem() {
+          Column({ space: 6 }) {
+            Row({ space: 6 }) {
+              Circle({ width: 7, height: 7 })
+                .fill(this.networkOnline ? '#1CC9A0' : '#EF4444')
+              Text(this.lastSyncText)
+                .fontSize(11)
+                .fontColor('#CBD5E1')
+              if (this.dashboardStale) {
+                Text('已过期')
+                  .fontSize(10)
+                  .fontColor('#FCD34D')
+                  .backgroundColor('#3B2F18')
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .borderRadius(6)
+              }
+              Blank()
+              Row({ space: 3 }) {
+                Image($r('app.media.icon_refresh'))
+                  .width(12)
+                  .height(12)
+                Text(this.refreshing ? '刷新中' : '刷新')
+                  .fontSize(11)
+                  .fontColor('#E2E8F0')
+              }
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .backgroundColor('#232933')
+              .borderRadius(12)
+              .onClick((): void => {
+                if (!this.refreshing) {
+                  appController.refreshDashboard(true);
+                }
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            if (this.bannerText.length > 0) {
+              Text(this.bannerText)
+                .fontSize(11)
+                .fontColor(this.bannerColor())
+                .backgroundColor('#131820')
+                .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                .borderRadius(10)
+                .width('100%')
+                .textAlign(TextAlign.Center)
+            }
+          }
+          .width('100%')
+        }
+
+        if (this.groups.length === 0) {
+          ListItem() {
+            Column({ space: 6 }) {
+              Text(this.refreshing ? '正在同步网关状态…' : '暂无已授权设备')
+                .fontSize(13)
+                .fontColor('#CBD5E1')
+              Text('请在飞牛网关管理页面勾选设备并授权本手表')
+                .fontSize(11)
+                .fontColor('#64748B')
+                .textAlign(TextAlign.Center)
+            }
+            .width('100%')
+            .padding({ top: 18, bottom: 18, left: 8, right: 8 })
+            .backgroundColor('#14181E')
+            .borderRadius(16)
+          }
+        } else {
+          ForEach(this.groups, (group: CardGroup) => {
+            ListItem() {
+              Column({ space: 6 }) {
+                Text(group.title)
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor('#94A3B8')
+                  .padding({ left: 6, top: 2 })
+                  .width('100%')
+
+                ForEach(group.items, (item: CardItem) => {
+                  this.renderCard(item)
+                }, (item: CardItem): string => `${item.id}:${item.state}:${item.available}:${item.subtitle}`)
+              }
+              .width('100%')
+            }
+          }, (group: CardGroup): string => group.id)
+        }
+
+        // Bottom settings entry
+        ListItem() {
+          Row({ space: 6 }) {
+            Image($r('app.media.icon_settings'))
+              .width(15)
+              .height(15)
+            Text('设置与解绑')
+              .fontSize(12)
+              .fontColor('#CBD5E1')
+          }
+          .width('100%')
+          .height(38)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .backgroundColor('#1A2028')
+          .borderRadius(18)
+          .margin({ top: 6 })
+          .onClick((): void => {
+            appController.openSettings();
+          })
+        }
+      }
+      .width('86%')
+      .height('100%')
+      .scrollBar(BarState.Off)
+      .contentStartOffset(32)
+      .contentEndOffset(50)
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor('#000000')
+    .focusable(true)
+    .defaultFocus(true)
+    .onDigitalCrown((event: CrownEvent): void => {
+      if (event.action !== CrownAction.UPDATE) {
+        return;
+      }
+      // Crown scrolls only; never dispatches any device action.
+      this.crownAccum += event.degree;
+      while (this.crownAccum >= 20) {
+        this.crownAccum -= 20;
+        this.listScroller.scrollBy(0, 30);
+      }
+      while (this.crownAccum <= -20) {
+        this.crownAccum += 20;
+        this.listScroller.scrollBy(0, -30);
+      }
+    })
+  }
+}

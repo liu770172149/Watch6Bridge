@@ -1,0 +1,111 @@
+name: WatchHomeAss WATCH 6 unsigned HAP build
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'watchhomeass/watch/**'
+      - 'watchhomeass/tests/**'
+      - '.github/workflows/watchhomeass-hap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: watchhomeass-hap-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  protocol:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Check minimal permissions and privacy hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -rnE 'KEEP_BACKGROUND_RUNNING|backgroundModes|audioPlayback' watchhomeass/watch/entry/src/main/module.json5; then
+            echo "::error::Forbidden background permission or mode found in module.json5"
+            exit 1
+          fi
+          if [[ -e watchhomeass/watch/build-profile.json5 ]]; then
+            echo "::error::Local signed build-profile.json5 must not be committed"
+            exit 1
+          fi
+      - name: Run portable protocol and state-machine tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          python3 --version
+          npm install --prefix "$RUNNER_TEMP/watchhomeass-test" --ignore-scripts --no-audit --no-fund typescript@5.8.3
+          export PATH="$RUNNER_TEMP/watchhomeass-test/node_modules/.bin:$PATH"
+          tsc --version
+          python3 watchhomeass/tests/run_watch_protocol_tests.py
+
+  hap:
+    if: github.ref == 'refs/heads/main'
+    needs: [protocol]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Check official SDK configuration
+        env:
+          CLI_URL: ${{ secrets.DEVECO_CLI_URL }}
+          CLI_SHA256: ${{ secrets.DEVECO_CLI_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLI_URL" || ! "$CLI_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::Official Linux CLI 26.0.1.450 URL and verified SHA-256 required: DEVECO_CLI_URL, DEVECO_CLI_SHA256."
+            exit 1
+          fi
+          if [[ "$CLI_URL" != https://* ]]; then
+            echo "::error::Only HTTPS download URLs are accepted."
+            exit 1
+          fi
+          free -h
+          df -h "$RUNNER_TEMP"
+      - name: Select JDK 21
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_21_X64"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+      - name: Fetch verified official command line tools
+        shell: bash
+        env:
+          CLI_URL: ${{ secrets.DEVECO_CLI_URL }}
+          CLI_SHA256: ${{ secrets.DEVECO_CLI_SHA256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/deveco-cli.zip"
+          if ! curl --fail --silent --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 30 --max-time 1200 --output "$archive" "$CLI_URL"; then
+            echo "::error::Official CLI download failed or expired."
+            exit 1
+          fi
+          printf '%s  %s
+' "$CLI_SHA256" "$archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP/deveco"
+          rm -f "$archive"
+          test -d "$RUNNER_TEMP/deveco/command-line-tools/sdk"
+          echo "DEVECO_CLI_HOME=$RUNNER_TEMP/deveco/command-line-tools" >> "$GITHUB_ENV"
+      - name: Compile unsigned WatchHomeAss HAP
+        shell: bash
+        run: bash watchhomeass/watch/ci/build-hap.sh
+      - name: Upload unsigned HAP and checksum
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
+        with:
+          name: WatchHomeAss-unsigned-${{ github.sha }}
+          path: |
+            watchhomeass/watch/build/ci-hap/WatchHomeAss-unsigned.hap
+            watchhomeass/watch/build/ci-hap/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

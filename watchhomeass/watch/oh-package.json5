@@ -1,0 +1,6 @@
+{
+  "modelVersion": "26.0.1",
+  "description": "WATCH 6 independent Home Assistant & fnOS control client",
+  "dependencies": {},
+  "devDependencies": {}
+}
