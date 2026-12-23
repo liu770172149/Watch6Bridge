@@ -4,6 +4,16 @@
  * Rejects http://, userinfo@, paths, queries, fragments, and whitespace.
  */
 
+function hasControlChars(value: string): boolean {
+  for (let i: number = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasDisallowedChars(value: string): boolean {
   for (let i: number = 0; i < value.length; i++) {
     const code: number = value.charCodeAt(i);
@@ -72,6 +82,9 @@ function isValidHost(host: string): boolean {
 }
 
 export function normalizeServerUrl(raw: string): string {
+  if (hasControlChars(raw)) {
+    throw new Error('网关地址不能包含换行或控制字符');
+  }
   const trimmed: string = raw.trim();
   if (trimmed.length === 0) {
     throw new Error('请输入 HTTPS 网关地址');
