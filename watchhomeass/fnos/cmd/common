@@ -34,5 +34,5 @@ prepare_storage() {
   "$BIN" storage-prepare --etc "$TRIM_PKGETC" --legacy-data "$LEGACY" --default-config "$TRIM_APPDEST/config.default.yaml" --mode "${wizard_storage_mode:-managed}" --parent "${wizard_storage_path:-}" || { fail "配置目录初始化失败：请选择已有、应用用户可写的私有存储位置，或使用默认应用数据目录。"; return 1; }
 }
 check_config() {
-  "$BIN" admin config-check --config "$CFG" --port 8765 >/dev/null 2>&1
+  "$BIN" admin config-check --config "$CFG" >/dev/null 2>&1
 }

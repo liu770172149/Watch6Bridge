@@ -27,6 +27,5 @@ bash "$base/scripts/smoke-native.sh" "$project"
 (cd "$project" && "$pack" build --nosign)
 mapfile -t pkgs < <(find "$stage" -type f -name '*.fpk')
 [[ "${#pkgs[@]}" -eq 1 ]] || { echo "expected exactly one FPK" >&2; exit 1; }
-cp "${pkgs[0]}" "$out/Watch6Gateway-0.1.0-3-x86-unsigned.fpk"
-(cd "$out" && sha256sum Watch6Gateway-0.1.0-3-x86-unsigned.fpk > SHA256SUMS.txt)
-
+cp "${pkgs[0]}" "$out/Watch6Gateway-0.1.0-4-x86-unsigned.fpk"
+(cd "$out" && sha256sum Watch6Gateway-0.1.0-4-x86-unsigned.fpk > SHA256SUMS.txt)

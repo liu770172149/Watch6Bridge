@@ -1,12 +1,11 @@
-# First install stays on local loopback; no HA credential or WOL target.
-# Admin must explicitly configure a private IP and exact Lucky IP before
-# network access; the internal hop defaults to HTTP, public HTTPS is Lucky.
+# Default forwarding port listens on all interfaces for LAN private/loopback
+# peers (such as Lucky) and rejects direct public IP connections in the API.
 schema_version: 1
 server:
-  listen: "127.0.0.1:8765"
+  listen: ":8765"
   tls_cert: ""
   tls_key: ""
-  trusted_proxies: ["127.0.0.1/32"]
+  trusted_proxies: []
   pair_code_ttl_sec: 120
   token_ttl_sec: 7776000
   idempotency_ttl_sec: 86400

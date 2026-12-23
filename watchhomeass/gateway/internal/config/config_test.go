@@ -18,9 +18,13 @@ func TestConfigSafety(t *testing.T) {
 		name string
 		edit func(*Config)
 	}{
-		{"off-host without private proxy", func(c *Config) { c.Server.Listen = "192.168.1.10:8765" }},
-		{"public bind", func(c *Config) { c.Server.Listen = "0.0.0.0:8765" }},
+		{"public IP bind", func(c *Config) { c.Server.Listen = "8.8.8.8:8765" }},
+		{"privileged port", func(c *Config) { c.Server.Listen = ":80" }},
+		{"zero port", func(c *Config) { c.Server.Listen = ":0" }},
+		{"overflow port", func(c *Config) { c.Server.Listen = ":65536" }},
+		{"hostname listen", func(c *Config) { c.Server.Listen = "example.com:8765" }},
 		{"wildcard proxy", func(c *Config) { c.Server.TrustedProxies = []string{"192.168.1.0/24"} }},
+		{"public proxy", func(c *Config) { c.Server.TrustedProxies = []string{"8.8.8.8/32"} }},
 		{"high risk", func(c *Config) { c.Groups[0].Items[0].Risk = "high" }},
 		{"wrong service", func(c *Config) { c.Groups[0].Items[0].EntityID = "lock.front" }},
 		{"duplicate item", func(c *Config) { c.Groups[1].Items[0].ID = c.Groups[0].Items[0].ID }},
@@ -44,7 +48,16 @@ func TestConfigSafety(t *testing.T) {
 		})
 	}
 	c := sample(t)
-	c.Server.Listen = "192.168.1.10:8765"
+	for _, listen := range []string{":8765", ":18765", "0.0.0.0:8765", "[::]:8765", "127.0.0.1:8765", "192.168.1.10:8765"} {
+		c.Server.Listen = listen
+		c.Server.TrustedProxies = nil
+		if e := c.Validate(); e != nil {
+			t.Fatalf("listen %q rejected: %v", listen, e)
+		}
+	}
+	if p, e := c.Server.Port(); e != nil || p != 8765 {
+		t.Fatalf("unexpected port: %d %v", p, e)
+	}
 	c.Server.TLSCert = "/etc/watch/cert.pem"
 	c.Server.TLSKey = "/etc/watch/key.pem"
 	c.Server.TrustedProxies = []string{"192.168.1.2/32"}

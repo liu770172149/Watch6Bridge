@@ -1,4 +1,4 @@
-// Package config loads a bounded, strict, operator-owned configuration.
+// Package config loads and validates the static M0/M1 gateway configuration.
 package config
 
 import (
@@ -107,6 +107,23 @@ func titleOK(v string) bool {
 	return strings.TrimSpace(v) != "" && utf8.RuneCountInString(v) <= 24 && !strings.ContainsAny(v, "\r\n\t")
 }
 func validPort(port string) bool { n, e := strconv.Atoi(port); return e == nil && in(n, 1, 65535) }
+func validListenPort(port string) (int, bool) {
+	n, e := strconv.Atoi(port)
+	return n, e == nil && in(n, 1024, 65535)
+}
+
+// Port extracts and validates the unprivileged forwarding port configured in Listen.
+func (s Server) Port() (int, error) {
+	_, port, err := net.SplitHostPort(s.Listen)
+	if err != nil {
+		return 0, errors.New("listen must include a valid port")
+	}
+	n, ok := validListenPort(port)
+	if !ok {
+		return 0, errors.New("listen port must be between 1024 and 65535")
+	}
+	return n, nil
+}
 
 // ValidateHAOrigin permits verified HTTPS or plain HTTP to a literal
 // RFC1918/ULA (or loopback) address only, never a DNS name or public HTTP.
@@ -130,19 +147,24 @@ func (c Config) Validate() error {
 		return errors.New("unsupported schema_version")
 	}
 	host, port, err := net.SplitHostPort(s.Listen)
-	addr, e := netip.ParseAddr(host)
-	if err != nil || e != nil || !validPort(port) || addr.IsUnspecified() || addr.Zone() != "" {
-		return errors.New("listen must be a concrete IP and port")
+	if err != nil {
+		return errors.New("listen must be a port or private/loopback IP and port")
 	}
-	if !addr.IsLoopback() && (!addr.IsPrivate() || len(s.TrustedProxies) == 0) {
-		return errors.New("non-loopback listener requires private IP and explicit trusted proxies")
+	if _, ok := validListenPort(port); !ok {
+		return errors.New("listen port must be between 1024 and 65535")
+	}
+	if host != "" {
+		addr, e := netip.ParseAddr(host)
+		if e != nil || addr.Zone() != "" || !(addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate()) {
+			return errors.New("listen must be a port or private/loopback IP and port")
+		}
 	}
 	if (s.TLSCert == "") != (s.TLSKey == "") {
 		return errors.New("both TLS paths required")
 	}
 	for _, v := range s.TrustedProxies {
 		prefix, e := netip.ParsePrefix(v)
-		if e != nil || prefix.Bits() != prefix.Addr().BitLen() || (!prefix.Addr().IsPrivate() && !(addr.IsLoopback() && prefix.Addr().IsLoopback())) {
+		if e != nil || prefix.Bits() != prefix.Addr().BitLen() || !(prefix.Addr().IsPrivate() || prefix.Addr().IsLoopback()) {
 			return errors.New("proxy must be one explicit private or loopback IP CIDR")
 		}
 	}

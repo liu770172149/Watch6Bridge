@@ -355,3 +355,12 @@ stateDiagram-v2
 FPK 0.1.0-3 为管理界面增量升级。Lucky 公网 TLS 终止 + HTTP 内网回源，HA 支持固定私网 HTTP，均不放开公网明文访问。保留现有已启用的 TLS 配置直到管理员显式切换，存储目录及设备数据库不变。HA origin 变化仍要求新 Token、重新确认实体授权。新增严格代理来源及协议声明回归、禁止公网上的 HA HTTP、实际 CI runner 内网 HTTP listener、HA HTTP fixture 与管理 UI 保存切换校验。不改变手表 API、M2 计划或音乐工程。
 
 **验证记录**：`ad6c315` 的 [CI 51011914192](https://github.com/liu770172149/Watch6Bridge/actions/runs/51011914192) 通过 24 个顶层 Go 测试与 15 个子测试、vet/race、JS 语法、HA HTTP fixture、真实 CI runner 私网 HTTP 回源（必须 HTTPS 协议声明）、UI 保存/回滚与生命周期模拟。产物 [17526693153](https://github.com/liu770172149/Watch6Bridge/actions/runs/51011914192/artifacts/17526693153)，未签名 `Watch6Gateway-0.1.0-3-x86-unsigned.fpk`，SHA-256 `7b0dc785ecc1e0b7464eeb1a6384e3f0313fe2f3c7ef31e31a85f5be27e43eea`。已下载验证 manifest、向导、UI、app.tgz 校验和、独立 ELF 一致；仍未在真实飞牛/Lucky/HA 或 WATCH 6 上验收。
+
+## 11. M1 转发端口简化与 HA 实体下拉选择修订（2026-12-23）
+
+FPK 0.1.0-4 为管理界面与配置体验增量升级，保持 M2 手表协议 (`/watch/v1/*`)、设备配对/授权安全模型、持久化目录及音乐工程不变：
+
+- **纯转发端口配置**：管理界面「网络与反代」不再要求填写监听 IP:端口与 Lucky 私网 IP，改为仅配置转发端口号（默认 `8765`，范围 `1024–65535`）；网关监听 `:<port>` 并在应用层强制仅放行局域网私网（RFC1918/ULA）与本机回环直连，直接公网 IP 返回 `403`。页面自动根据本机私网 IPv4 拼出 Lucky 目标示例（`http://<飞牛IP>:<端口>`），移除内网 TLS 上传区（仅在旧版已配 TLS 时提供一键清除）。
+- **Lucky 标准转发兼容与管理入口**：不再强制 Lucky 额外配置 `X-Forwarded-Proto: https` 定制头（若显式传入 `X-Forwarded-Proto: http` 仍拒绝；存在合法 `X-Forwarded-For` 时提取客户端 IP 用于限流）；同时放开飞牛局域网 HTTP 桌面管理入口操作（顶部改为非阻塞提示）。向下兼容旧版 `config.yaml` 中的具体 IP 与 `trusted_proxies` 字段。
+- **HA 实体自动拉取与中文下拉选择**：新增 `GET /api/ha-entities`（后端流式解码 HA `GET /api/states`，过滤 V1 既有的 `light`/`switch`/`scene`/`sensor`/`binary_sensor` 5 类域，映射中文领域/设备类别/状态说明，可用实体排在 `unavailable` 之前）。「监控与控制」页自动拉取并支持刷新、关键字搜索、按项目类型过滤下拉、中文详情说明、自动填充空的显示名称/项目 ID/图标，以及 HA 离线时原值保留与降级手动编辑。
+- **验证状态**：代码、单测与 `smoke-native.sh` 冒烟用例已就绪，待推送后由 GitHub Actions `watchhomeass-gateway.yml` 执行全量验证并构建 `Watch6Gateway-0.1.0-4-x86-unsigned.fpk`；真实 fnOS / Lucky / HA 验收待实机确认。

@@ -242,46 +242,47 @@ func clientIP(r *http.Request, sv config.Server) (string, bool) {
 		return "", false
 	}
 	peer = peer.Unmap()
-	bind, _, _ := net.SplitHostPort(sv.Listen)
-	addr, _ := netip.ParseAddr(bind)
-	trusted := sv.ProxyAllowed(peer)
-	if !addr.IsLoopback() {
-		// An internal plaintext hop is allowed only from the explicitly trusted
-		// LAN reverse proxy; it must attest that the client used HTTPS.
-		if !trusted || !peer.IsPrivate() {
+	// Accept only private LAN or loopback direct peers (such as Lucky on the LAN).
+	if !peer.IsPrivate() && !peer.IsLoopback() {
+		return "", false
+	}
+	if r.TLS == nil {
+		if sv.TLSCert != "" {
 			return "", false
 		}
-		if r.TLS == nil {
-			proto := r.Header.Values("X-Forwarded-Proto")
-			if sv.TLSCert != "" || len(proto) != 1 || proto[0] != "https" {
-				return "", false
-			}
+		proto := r.Header.Values("X-Forwarded-Proto")
+		if len(proto) > 1 || (len(proto) == 1 && !strings.EqualFold(strings.TrimSpace(proto[0]), "https")) {
+			return "", false
 		}
-	}
-	if !trusted {
-		return peer.String(), addr.IsLoopback() && peer.IsLoopback()
 	}
 	xff := r.Header.Values("X-Forwarded-For")
 	if len(xff) == 0 {
-		return peer.String(), addr.IsLoopback()
+		return peer.String(), true
 	}
 	parts := strings.Split(strings.Join(xff, ","), ",")
 	if len(parts) > 16 {
 		return "", false
 	}
-	// Trust only chain entries added by known proxies. Any forged entry to
-	// the left of the first untrusted hop is ignored.
+	// Extract the rightmost public client IP for rate limiting when forwarded by
+	// a LAN proxy; fall back to the rightmost valid IP for LAN hairpin traffic.
+	var last netip.Addr
 	for i := len(parts) - 1; i >= 0; i-- {
 		ip, e := netip.ParseAddr(strings.TrimSpace(parts[i]))
 		if e != nil {
 			return "", false
 		}
 		ip = ip.Unmap()
-		if !sv.ProxyAllowed(ip) {
+		if !last.IsValid() {
+			last = ip
+		}
+		if !ip.IsPrivate() && !ip.IsLoopback() {
 			return ip.String(), true
 		}
 	}
-	return peer.String(), addr.IsLoopback()
+	if last.IsValid() {
+		return last.String(), true
+	}
+	return peer.String(), true
 }
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (store.Device, bool) {
 	values := r.Header.Values("Authorization")

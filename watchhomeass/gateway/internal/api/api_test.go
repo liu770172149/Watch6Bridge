@@ -260,50 +260,69 @@ func TestProxyBoundaryAndHeaders(t *testing.T) {
 		t.Fatal(e)
 	}
 	sv := c.Server
-	sv.Listen = "192.168.1.10:8765"
-	sv.TrustedProxies = []string{"192.168.1.2/32"}
-	req := httptest.NewRequest("GET", "https://gateway.invalid/watch/v1/health", nil)
+	sv.Listen = ":8765"
+	sv.TrustedProxies = nil
+	// Direct public IP must always be refused even when bound to :port.
+	pub := httptest.NewRequest("GET", "http://gateway.invalid/watch/v1/health", nil)
+	pub.RemoteAddr = "203.0.113.5:1234"
+	if _, ok := clientIP(pub, sv); ok {
+		t.Fatal("direct public peer accepted")
+	}
+	// Link-local peer is neither private RFC1918/ULA nor loopback.
+	pub.RemoteAddr = "169.254.1.5:1234"
+	if _, ok := clientIP(pub, sv); ok {
+		t.Fatal("link-local peer accepted")
+	}
+	// Standard Lucky LAN HTTP forward works without TrustedProxies or custom X-Forwarded-Proto.
+	req := httptest.NewRequest("GET", "http://gateway.invalid/watch/v1/health", nil)
 	req.RemoteAddr = net.JoinHostPort("192.168.1.2", "1234")
-	req.TLS = &tls.ConnectionState{}
+	if ip, ok := clientIP(req, sv); !ok || ip != "192.168.1.2" {
+		t.Fatal("LAN HTTP peer rejected", ip, ok)
+	}
+	// Private IPv6 ULA peer is also accepted.
+	req.RemoteAddr = "[fd01::2]:1234"
+	if ip, ok := clientIP(req, sv); !ok || ip != "fd01::2" {
+		t.Fatal("private IPv6 peer rejected", ip, ok)
+	}
+	// Forwarded client IP is extracted when present.
+	req.RemoteAddr = "10.0.0.5:1234"
 	req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.9")
 	if ip, ok := clientIP(req, sv); !ok || ip != "203.0.113.9" {
 		t.Fatal(ip, ok)
 	}
-	req.RemoteAddr = "192.168.1.3:1234"
-	if _, ok := clientIP(req, sv); ok {
-		t.Fatal("untrusted peer")
+	// LAN hairpin X-Forwarded-For falls back to rightmost private IP.
+	req.Header.Set("X-Forwarded-For", "192.168.1.88")
+	if ip, ok := clientIP(req, sv); !ok || ip != "192.168.1.88" {
+		t.Fatal(ip, ok)
 	}
-	req.RemoteAddr = "192.168.1.2:1234"
-	req.TLS = nil
+	// Malformed X-Forwarded-For is rejected.
+	req.Header.Set("X-Forwarded-For", "not-an-ip")
 	if _, ok := clientIP(req, sv); ok {
-		t.Fatal("plaintext hop without HTTPS protocol attestation")
+		t.Fatal("malformed X-Forwarded-For accepted")
 	}
+	req.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.9")
+	// Explicit X-Forwarded-Proto: http or duplicate headers are rejected.
 	req.Header.Set("X-Forwarded-Proto", "http")
 	if _, ok := clientIP(req, sv); ok {
-		t.Fatal("public HTTP accepted")
+		t.Fatal("explicit public HTTP accepted")
 	}
 	req.Header.Set("X-Forwarded-Proto", "https")
 	if ip, ok := clientIP(req, sv); !ok || ip != "203.0.113.9" {
-		t.Fatal("trusted LAN HTTP rejected", ip, ok)
+		t.Fatal("LAN HTTP with https attestation rejected", ip, ok)
 	}
-	req.RemoteAddr = "192.168.1.3:1234"
-	if _, ok := clientIP(req, sv); ok {
-		t.Fatal("spoofed HTTP proxy headers accepted")
-	}
-	req.RemoteAddr = "192.168.1.2:1234"
 	req.Header.Add("X-Forwarded-Proto", "https")
 	if _, ok := clientIP(req, sv); ok {
 		t.Fatal("ambiguous protocol accepted")
 	}
+	// Legacy backend TLS must not be silently downgraded to plaintext.
 	req.Header.Set("X-Forwarded-Proto", "https")
 	sv.TLSCert = "/fake/cert"
 	if _, ok := clientIP(req, sv); ok {
 		t.Fatal("configured backend TLS downgraded")
 	}
-	sv.TLSCert = ""
-	req.Header.Del("X-Forwarded-For")
-	if _, ok := clientIP(req, sv); ok {
-		t.Fatal("missing trusted-forward chain")
+	req.TLS = &tls.ConnectionState{}
+	if ip, ok := clientIP(req, sv); !ok || ip != "203.0.113.9" {
+		t.Fatal("legacy backend TLS rejected", ip, ok)
 	}
 }
 

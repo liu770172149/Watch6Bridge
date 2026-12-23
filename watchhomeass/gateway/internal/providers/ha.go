@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +21,75 @@ import (
 )
 
 var entityPattern = regexp.MustCompile(`^[a-z_]+\.[a-z0-9_]+$`)
+
+const (
+	maxHAStatesBytes = 16 * 1024 * 1024
+	maxHAEntities    = 2000
+)
+
+type HAEntity struct {
+	EntityID      string   `json:"entityId"`
+	Domain        string   `json:"domain"`
+	DomainLabel   string   `json:"domainLabel"`
+	FriendlyName  string   `json:"friendlyName"`
+	State         string   `json:"state"`
+	StateLabel    string   `json:"stateLabel"`
+	Unit          string   `json:"unit,omitempty"`
+	DeviceClass   string   `json:"deviceClass,omitempty"`
+	ClassLabel    string   `json:"classLabel,omitempty"`
+	Available     bool     `json:"available"`
+	ItemTypes     []string `json:"itemTypes"`
+	SuggestedIcon string   `json:"suggestedIcon"`
+	Description   string   `json:"description"`
+}
+
+var domainLabels = map[string]string{
+	"light":         "灯光",
+	"switch":        "开关",
+	"scene":         "场景",
+	"sensor":        "传感器",
+	"binary_sensor": "状态传感器",
+}
+
+var deviceClassLabels = map[string]string{
+	"temperature":     "温度",
+	"humidity":        "湿度",
+	"battery":         "电量",
+	"power":           "功率",
+	"energy":          "能耗",
+	"voltage":         "电压",
+	"current":         "电流",
+	"illuminance":     "光照",
+	"pm25":            "PM2.5",
+	"pm10":            "PM10",
+	"co2":             "二氧化碳",
+	"pressure":        "气压",
+	"signal_strength": "信号强度",
+	"duration":        "时长",
+	"data_size":       "数据大小",
+	"door":            "门",
+	"window":          "窗户",
+	"garage_door":     "车库门",
+	"opening":         "开合",
+	"motion":          "人体移动",
+	"occupancy":       "有人状态",
+	"presence":        "在家状态",
+	"moisture":        "漏水/潮湿",
+	"smoke":           "烟雾",
+	"gas":             "燃气",
+	"safety":          "安全",
+	"problem":         "故障",
+	"connectivity":    "连接状态",
+	"plug":            "插座",
+	"outlet":          "插座",
+	"light":           "光线",
+	"power_factor":    "功率因数",
+	"running":         "运行状态",
+	"vibration":       "震动",
+	"sound":           "声音",
+	"heat":            "高温",
+	"cold":            "低温",
+}
 
 type HAClient struct {
 	base      string
@@ -38,10 +108,10 @@ func NewHAClient(c config.HA, dir string) (*HAClient, error) {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.Proxy = nil // configured HA origin must not be sent through an implicit system proxy.
 	t.MaxIdleConnsPerHost = 4
-	t.ResponseHeaderTimeout = 3 * time.Second
+	t.ResponseHeaderTimeout = 8 * time.Second
 	t.TLSHandshakeTimeout = 3 * time.Second
 	h := &HAClient{base: strings.TrimSuffix(c.BaseURL, "/"), tokenPath: filepath.Join(dir, c.TokenFile), transport: t}
-	h.client = &http.Client{Transport: t, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("HA redirect refused") }}
+	h.client = &http.Client{Transport: t, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("HA redirect refused") }}
 	return h, nil
 }
 func (h *HAClient) Close() { h.transport.CloseIdleConnections() }
@@ -128,6 +198,82 @@ func bounded(s string, max int) string {
 	}
 	return out.String()
 }
+func itemTypesForDomain(domain string) []string {
+	switch domain {
+	case "light", "switch":
+		return []string{"ha_switch", "ha_state"}
+	case "scene":
+		return []string{"ha_scene"}
+	case "sensor", "binary_sensor":
+		return []string{"ha_state"}
+	default:
+		return nil
+	}
+}
+func suggestedIcon(domain, class string) string {
+	switch domain {
+	case "light":
+		return "light"
+	case "switch":
+		if class == "outlet" || class == "plug" {
+			return "power"
+		}
+		return "switch"
+	case "scene":
+		return "scene"
+	case "sensor", "binary_sensor":
+		switch class {
+		case "temperature":
+			return "temp"
+		case "humidity":
+			return "humidity"
+		case "power", "energy", "battery":
+			return "power"
+		default:
+			return "sensor"
+		}
+	default:
+		return ""
+	}
+}
+func haStateLabel(domain, state, unit string) string {
+	switch state {
+	case "unavailable":
+		return "不可用"
+	case "unknown", "":
+		if domain == "scene" {
+			return "可触发"
+		}
+		return "未知"
+	case "on":
+		return "开启"
+	case "off":
+		return "关闭"
+	default:
+		if unit != "" {
+			return state + " " + unit
+		}
+		return state
+	}
+}
+func haDescription(domain, domainLabel, classLabel, stateLabel string) string {
+	kind := domainLabel
+	if classLabel != "" {
+		if domain == "sensor" || domain == "binary_sensor" {
+			kind = classLabel + domainLabel
+		} else {
+			kind = domainLabel + "（" + classLabel + "）"
+		}
+	}
+	switch domain {
+	case "scene":
+		return kind + " · 触发类场景（手表端长按确认）"
+	case "sensor":
+		return kind + " · 当前读数：" + stateLabel
+	default:
+		return kind + " · 当前状态：" + stateLabel
+	}
+}
 func (h *HAClient) Read(ctx context.Context, it config.Item) (api.State, error) {
 	if !validDomain(it) {
 		return api.State{}, api.ErrRejected
@@ -200,4 +346,90 @@ func (h *HAClient) Probe(ctx context.Context) error {
 	}
 	defer r.Body.Close()
 	return nil
+}
+
+// ListEntities fetches all supported V1 entities from Home Assistant with
+// bounded streaming decode and Chinese display metadata for the admin UI.
+func (h *HAClient) ListEntities(ctx context.Context) ([]HAEntity, error) {
+	r, e := h.request(ctx, "GET", "/api/states", nil)
+	if e != nil {
+		return nil, e
+	}
+	defer r.Body.Close()
+	dec := json.NewDecoder(io.LimitReader(r.Body, maxHAStatesBytes+1))
+	tok, e := dec.Token()
+	if e != nil {
+		return nil, errors.New("HA states response invalid")
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '[' {
+		return nil, errors.New("HA states response invalid")
+	}
+	out := make([]HAEntity, 0, 32)
+	for dec.More() {
+		var raw struct {
+			EntityID   string `json:"entity_id"`
+			State      string `json:"state"`
+			Attributes struct {
+				FriendlyName string `json:"friendly_name"`
+				Unit         string `json:"unit_of_measurement"`
+				DeviceClass  string `json:"device_class"`
+			} `json:"attributes"`
+		}
+		if e := dec.Decode(&raw); e != nil {
+			return nil, errors.New("HA states response invalid")
+		}
+		if !entityPattern.MatchString(raw.EntityID) {
+			continue
+		}
+		domain := strings.SplitN(raw.EntityID, ".", 2)[0]
+		itemTypes := itemTypesForDomain(domain)
+		if len(itemTypes) == 0 {
+			continue
+		}
+		if len(out) >= maxHAEntities {
+			continue
+		}
+		state := bounded(strings.TrimSpace(raw.State), 64)
+		unit := bounded(strings.TrimSpace(raw.Attributes.Unit), 24)
+		class := bounded(strings.TrimSpace(raw.Attributes.DeviceClass), 32)
+		friendly := bounded(strings.TrimSpace(raw.Attributes.FriendlyName), 64)
+		if friendly == "" {
+			friendly = raw.EntityID
+		}
+		domainLabel := domainLabels[domain]
+		classLabel := deviceClassLabels[class]
+		stateLabel := haStateLabel(domain, state, unit)
+		out = append(out, HAEntity{
+			EntityID:      raw.EntityID,
+			Domain:        domain,
+			DomainLabel:   domainLabel,
+			FriendlyName:  friendly,
+			State:         state,
+			StateLabel:    stateLabel,
+			Unit:          unit,
+			DeviceClass:   class,
+			ClassLabel:    classLabel,
+			Available:     state != "unavailable",
+			ItemTypes:     itemTypes,
+			SuggestedIcon: suggestedIcon(domain, class),
+			Description:   haDescription(domain, domainLabel, classLabel, stateLabel),
+		})
+	}
+	if _, e := dec.Token(); e != nil {
+		return nil, errors.New("HA states response invalid")
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Available != out[j].Available {
+			return out[i].Available
+		}
+		if out[i].Domain != out[j].Domain {
+			return out[i].Domain < out[j].Domain
+		}
+		ai, aj := strings.ToLower(out[i].FriendlyName), strings.ToLower(out[j].FriendlyName)
+		if ai != aj {
+			return ai < aj
+		}
+		return out[i].EntityID < out[j].EntityID
+	})
+	return out, nil
 }

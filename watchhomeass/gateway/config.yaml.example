@@ -1,11 +1,11 @@
-# Local development only; production binds fnOS's specific LAN IP,
-# and Lucky's exact private IP allowlist. Public HTTPS terminates at Lucky.
+# Default forwarding port accepts private LAN/loopback peers (such as Lucky)
+# and refuses direct public IP connections. Public HTTPS terminates at Lucky.
 schema_version: 1
 server:
-  listen: "127.0.0.1:8765"
+  listen: ":8765"
   tls_cert: ""
   tls_key: ""
-  trusted_proxies: ["127.0.0.1/32"]
+  trusted_proxies: []
   pair_code_ttl_sec: 120
   token_ttl_sec: 7776000
   idempotency_ttl_sec: 86400

@@ -4,35 +4,36 @@
 <body>
 <header><div class="brand"><span class="mark">W6</span><div><h1>WATCH 6 网关</h1><p>飞牛原生应用 · 管理控制台</p></div></div><div id="status" class="badge">正在连接…</div></header>
 <main>
+<div id="http-warn" class="warn" hidden>当前通过局域网 HTTP 打开管理页，请确认仅在可信局域网内操作（HA Token 与配对码将在局域网明文传输）。</div>
 <div id="notice" role="status" aria-live="polite"></div>
 <section class="overview">
- <div><small>网关接口</small><strong id="listen">—</strong></div>
+ <div><small>网关转发端口</small><strong id="listen">—</strong></div>
  <div><small>持久化目录</small><strong id="directory">—</strong></div>
  <div><small>服务操作</small><button id="refresh">刷新状态</button> <button id="restart">重启网关</button></div>
 </section>
 <nav aria-label="配置页面"><button data-tab="network" class="active">网络与反代</button><button data-tab="home">Home Assistant</button><button data-tab="items">监控与控制</button><button data-tab="pair">手表设备</button><button data-tab="advanced">高级选项</button></nav>
 <div id="sections">
 <section id="network" class="panel">
-<h2>网络与反代</h2><p>默认仅本机访问。接入 Lucky 时填写飞牛实际私网 IP 和 Lucky 精确 IP；默认内网 HTTP，无需在飞牛配置证书。</p>
+<h2>转发端口与 Lucky 反代</h2><p>只需设置供 Lucky 转发使用的端口号（默认 8765，范围 1024–65535）。网关仅接受局域网私网与本机访问，自动拒绝直接公网 IP 连接，无需填写监听 IP 或 Lucky 私网 IP。</p>
+<div id="legacy-loopback-note" class="warn" hidden>当前配置仍为旧版仅本机监听（127.0.0.1），点击下方「保存并应用」即可切换为局域网端口监听。</div>
 <div id="network-fields" class="grid"></div>
-<div class="help">公网只转发 HTTPS 的 <code>/watch/v1/</code>，不得转发本管理页面、Unix Socket 或管理接口。端口固定 8765；在防火墙中只允许 Lucky 访问该端口。Lucky 目标填写 http://飞牛私网IP:8765；公网启用 HTTPS，并设置可信 X-Forwarded-For 与 X-Forwarded-Proto=https。不要开放 8765 到公网。</div>
-<h3>当前后端协议</h3><p id="tls-state"></p><details><summary>可选：配置内网 HTTPS 证书</summary>
-<div class="grid">
-<label>证书 / 完整证书链（PEM）<input type="file" id="cert-file" accept=".pem,.crt,.cer"><textarea id="cert" rows="4" placeholder="也可粘贴 PEM 内容"></textarea></label>
-<label>私钥（PEM，无口令）<input type="file" id="key-file" accept=".pem,.key"><textarea id="key" rows="4" placeholder="也可粘贴 PEM 内容" spellcheck="false" autocomplete="off"></textarea></label>
+<div id="lucky-guide" class="help"></div>
+<div id="legacy-tls-box" class="legacy-box" hidden>
+ <h3>旧版内网 TLS 配置</h3>
+ <p id="tls-state"></p>
+ <label class="inline"><input type="checkbox" id="disable-tls">清除旧版内网 TLS 证书，切换为内网 HTTP（推荐配合 Lucky HTTPS 转发）</label>
 </div>
-<label class="inline"><input type="checkbox" id="disable-tls">清除现有证书，切换为内网 HTTP</label>
-<p class="muted">不填写新证书时保留原证书。私钥和令牌不会从服务端返回，也不会保存在浏览器。</p></details>
 </section>
 <section id="home" class="panel" hidden>
-<h2>Home Assistant</h2><p>使用内网 HTTP 地址（如 http://192.168.1.20:8123）或经过校验的 HTTPS 地址，以及专用低权限用户的长期访问令牌。没有 HA 也可以使用飞牛指标。</p>
+<h2>Home Assistant</h2><p>使用内网 HTTP 地址（如 http://192.168.1.20:8123）或经过校验的 HTTPS 地址，以及专用低权限用户的长期访问令牌。保存后可在「监控与控制」页自动拉取并下拉选择 HA 实体。</p>
 <div id="ha-fields" class="grid"></div>
 <label>长期访问 Token<input id="token" type="password" autocomplete="new-password" placeholder="留空保留已配置的 Token"></label><p id="token-state" class="muted"></p>
 <button id="ha-probe">测试已保存的 HA 连接（只读）</button>
 <p>HTTP 仅接受私网 IP（不接受域名），令牌在内网链路上未加密。更换 HA 地址时必须重新填写 Token 并重新确认相关控制授权。</p>
 </section>
 <section id="items" class="panel" hidden>
-<div class="section-head"><div><h2>监控与控制</h2><p>配置手表界面上的分组和设备。每项的 ID 必须唯一；改变控制对象后需要重新授权。</p></div><button id="add-group">＋ 添加分组</button></div>
+<div class="section-head"><div><h2>监控与控制</h2><p>配置手表界面上的分组和设备。HA 项目可直接从 Home Assistant 实体下拉选择并查看中文说明；每项的 ID 必须唯一，改变控制对象后需要重新授权。</p></div><div class="btn-row"><button id="ha-entities-refresh" type="button">刷新 HA 实体</button><button id="add-group" type="button">＋ 添加分组</button></div></div>
+<div id="ha-entities-status" class="ha-banner"></div>
 <div id="groups"></div>
 </section>
 <section id="pair" class="panel" hidden>

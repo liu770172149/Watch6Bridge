@@ -266,3 +266,53 @@ func TestLocalTCPReachability(t *testing.T) {
 		t.Fatal("loopback listener unreachable")
 	}
 }
+func TestHAListEntitiesFilteringSortingAndChineseLabels(t *testing.T) {
+	h, _ := testHA(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/states" || r.Method != "GET" {
+			w.WriteHeader(404)
+			return
+		}
+		w.Write([]byte(`[
+			{"entity_id":"lock.front_door","state":"locked","attributes":{"friendly_name":"前门锁"}},
+			{"entity_id":"climate.living","state":"cool","attributes":{"friendly_name":"客厅空调"}},
+			{"entity_id":"light.offline_lamp","state":"unavailable","attributes":{"friendly_name":"离线台灯"}},
+			{"entity_id":"sensor.room_temp","state":"24.5","attributes":{"friendly_name":"客厅温度","device_class":"temperature","unit_of_measurement":"°C"}},
+			{"entity_id":"light.study","state":"off","attributes":{"friendly_name":"书房灯"}},
+			{"entity_id":"switch.desk_plug","state":"on","attributes":{"friendly_name":"书桌插座","device_class":"outlet"}},
+			{"entity_id":"scene.sleep","state":"unknown","attributes":{"friendly_name":"睡眠模式"}},
+			{"entity_id":"binary_sensor.front_door","state":"off","attributes":{"friendly_name":"入户门","device_class":"door"}}
+		]`))
+	}))
+	list, e := h.ListEntities(context.Background())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(list) != 6 {
+		t.Fatalf("expected 6 supported entities, got %d: %+v", len(list), list)
+	}
+	if list[len(list)-1].EntityID != "light.offline_lamp" || list[len(list)-1].Available || list[len(list)-1].StateLabel != "不可用" {
+		t.Fatalf("unavailable entity should sort last with Chinese label: %+v", list[len(list)-1])
+	}
+	byID := map[string]HAEntity{}
+	for _, it := range list {
+		byID[it.EntityID] = it
+	}
+	if _, ok := byID["lock.front_door"]; ok {
+		t.Fatal("unsupported lock domain leaked")
+	}
+	if _, ok := byID["climate.living"]; ok {
+		t.Fatal("unsupported climate domain leaked")
+	}
+	if temp := byID["sensor.room_temp"]; temp.SuggestedIcon != "temp" || temp.ClassLabel != "温度" || !strings.Contains(temp.Description, "24.5 °C") {
+		t.Fatalf("unexpected temp entity: %+v", temp)
+	}
+	if plug := byID["switch.desk_plug"]; plug.SuggestedIcon != "power" || plug.StateLabel != "开启" || !strings.Contains(plug.Description, "插座") {
+		t.Fatalf("unexpected switch entity: %+v", plug)
+	}
+	if sc := byID["scene.sleep"]; sc.SuggestedIcon != "scene" || sc.StateLabel != "可触发" || len(sc.ItemTypes) != 1 || sc.ItemTypes[0] != "ha_scene" {
+		t.Fatalf("unexpected scene entity: %+v", sc)
+	}
+	if door := byID["binary_sensor.front_door"]; door.ClassLabel != "门" || door.DomainLabel != "状态传感器" {
+		t.Fatalf("unexpected binary sensor: %+v", door)
+	}
+}

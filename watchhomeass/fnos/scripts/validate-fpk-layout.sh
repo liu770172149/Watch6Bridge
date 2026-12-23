@@ -10,7 +10,7 @@ python3 - "$p" <<'PY'
 import json, pathlib, struct, sys
 p=pathlib.Path(sys.argv[1])
 m=dict(line.strip().split("=",1) for line in (p/"manifest").read_text().splitlines() if line.strip() and not line.startswith("#"))
-assert m["appname"]=="Watch6Gateway" and m["version"]=="0.1.0-3" and m["platform"]=="x86" and m["service_port"]=="8765" and m["source"]=="thirdparty"
+assert m["appname"]=="Watch6Gateway" and m["version"]=="0.1.0-4" and m["platform"]=="x86" and m["service_port"]=="8765" and m["source"]=="thirdparty"
 v=json.loads((p/"config/privilege").read_text())
 assert v["defaults"]["run-as"]=="package" and "join-groups" not in v
 assert json.loads((p/"config/resource").read_text())=={}
@@ -28,4 +28,3 @@ with (p/"app/bin/watch-gateway").open("rb") as f: b=f.read(20)
 assert b[:4]==b"\x7fELF" and b[4]==2 and b[5]==1 and struct.unpack("<H",b[18:20])[0]==62
 print("FPK native layout and architecture verified")
 PY
-

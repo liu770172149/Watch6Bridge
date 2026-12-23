@@ -15,11 +15,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -53,6 +55,35 @@ func randomHex() string {
 		panic("secure random unavailable")
 	}
 	return hex.EncodeToString(b[:])
+}
+func lanPrivateIPv4s() []string {
+	addrs, e := net.InterfaceAddrs()
+	if e != nil {
+		return []string{}
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		addr, ok := netip.AddrFromSlice(ipNet.IP)
+		if !ok {
+			continue
+		}
+		addr = addr.Unmap()
+		if !addr.Is4() || !addr.IsPrivate() || addr.IsLoopback() {
+			continue
+		}
+		s := addr.String()
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 func (m *manager) call(method, path string, body []byte) (int, []byte, error) {
 	t := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -273,6 +304,53 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		bad(w, 403, "操作校验失败，请刷新页面")
 		return
 	}
+	if r.Method == "POST" && path == "/api/ha-probe" {
+		m.mu.Lock()
+		c, e := config.Load(m.cfg)
+		dir := m.dir
+		m.mu.Unlock()
+		if e != nil || c.HA.BaseURL == "" {
+			bad(w, 409, "请先保存 HA 配置")
+			return
+		}
+		ha, e := providers.NewHAClient(c.HA, dir)
+		if e != nil {
+			bad(w, 409, "HA 配置无效")
+			return
+		}
+		defer ha.Close()
+		if e = ha.Probe(r.Context()); e != nil {
+			bad(w, 502, "HA 地址或令牌验证失败")
+			return
+		}
+		reply(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	if r.Method == "GET" && path == "/api/ha-entities" {
+		m.mu.Lock()
+		c, e := config.Load(m.cfg)
+		dir := m.dir
+		m.mu.Unlock()
+		if e != nil || c.HA.BaseURL == "" {
+			reply(w, 200, map[string]any{"configured": false, "entities": []providers.HAEntity{}})
+			return
+		}
+		ha, e := providers.NewHAClient(c.HA, dir)
+		if e != nil {
+			bad(w, 409, "HA 配置无效")
+			return
+		}
+		defer ha.Close()
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		entities, e := ha.ListEntities(ctx)
+		if e != nil {
+			bad(w, 502, "无法从 Home Assistant 获取实体列表，请检查地址与 Token")
+			return
+		}
+		reply(w, 200, map[string]any{"configured": true, "entities": entities})
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch {
@@ -282,7 +360,7 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			bad(w, 409, "无法读取配置文件")
 			return
 		}
-		reply(w, 200, map[string]any{"config": c, "hash": c.Hash(), "directory": m.dir, "csrf": m.csrf, "ready": m.ready(), "message": m.note})
+		reply(w, 200, map[string]any{"config": c, "hash": c.Hash(), "directory": m.dir, "csrf": m.csrf, "ready": m.ready(), "message": m.note, "lanIPs": lanPrivateIPv4s()})
 	case r.Method == "POST" && path == "/api/save":
 		var req saveRequest
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512*1024))
@@ -309,23 +387,6 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if e := m.start(); e != nil {
 			m.note = e.Error()
 			bad(w, 409, e.Error())
-			return
-		}
-		reply(w, 200, map[string]bool{"ok": true})
-	case r.Method == "POST" && path == "/api/ha-probe":
-		c, e := config.Load(m.cfg)
-		if e != nil || c.HA.BaseURL == "" {
-			bad(w, 409, "请先保存 HA 配置")
-			return
-		}
-		ha, e := providers.NewHAClient(c.HA, m.dir)
-		if e != nil {
-			bad(w, 409, "HA 配置无效")
-			return
-		}
-		defer ha.Close()
-		if e = ha.Probe(r.Context()); e != nil {
-			bad(w, 502, "HA 地址或令牌验证失败")
 			return
 		}
 		reply(w, 200, map[string]bool{"ok": true})
@@ -444,10 +505,6 @@ func (m *manager) save(req saveRequest) error {
 	}
 	if e = c.Validate(); e != nil {
 		return fmt.Errorf("配置校验失败：%s", e)
-	}
-	_, port, _ := net.SplitHostPort(c.Server.Listen)
-	if port != "8765" {
-		return errors.New("网关端口固定为 8765")
 	}
 	if c.Server.TLSCert != "" {
 		key, e := readPrivate(c.Server.TLSKey, 64*1024)

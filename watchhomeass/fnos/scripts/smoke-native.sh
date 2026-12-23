@@ -1,5 +1,5 @@
 #!/bin/bash
-# CI-only lifecycle smoke with the real binary and synthetic fnOS env, no HA/WOL.
+# CI-only lifecycle smoke with the real binary and synthetic fnOS env, no real HA/WOL.
 set -euo pipefail
 project="$(realpath "$1")"
 run="$(mktemp -d)"
@@ -26,14 +26,14 @@ test "$(stat -c %a "$ui")" = 600
 test "$(cat "$TRIM_PKGETC/storage.path")" = "$TRIM_PKGVAR/watch-gateway"
 test -f "$TRIM_PKGVAR/watch-gateway/config.yaml"
 python3 - "$bin" "$sock" "$ui" <<'PY'
-import json, subprocess, urllib.request, urllib.error, sys, uuid, http.client, socket, copy, tempfile, pathlib, ipaddress
+import json, subprocess, urllib.request, urllib.error, sys, uuid, http.client, socket, copy, ipaddress, threading, http.server
 bin,sock,ui=sys.argv[1:]
 def admin(*args): return json.loads(subprocess.check_output([bin,"admin",args[0],"--socket",sock,*args[1:]],text=True))
-def call(path,method="GET",body=None,token=None):
+def call(path,method="GET",body=None,token=None,base="http://127.0.0.1:8765"):
  data=json.dumps(body).encode() if body is not None else None
  headers={"Content-Type":"application/json"}
  if token: headers["Authorization"]="Bearer "+token
- req=urllib.request.Request("http://127.0.0.1:8765"+path,data=data,headers=headers,method=method)
+ req=urllib.request.Request(base+path,data=data,headers=headers,method=method)
  with urllib.request.urlopen(req,timeout=5) as r:return json.load(r)
 health=call("/watch/v1/health")
 assert health["ok"]
@@ -60,9 +60,13 @@ assert b"WATCH 6" in uicall("")[1]
 assert b"async function api" in uicall("/ui.js")[1]
 status,data=uicall("/api/config")
 assert status==200
-cfg=json.loads(data);assert cfg["ready"] and cfg["config"]["Server"]["Listen"]=="127.0.0.1:8765"
+cfg=json.loads(data)
+assert cfg["ready"] and cfg["config"]["Server"]["Listen"]==":8765" and isinstance(cfg.get("lanIPs"),list)
 assert uicall("/api/pair-codes","POST",{"items":["cpu"]})[0]==403
 authenticated=dict(identity,**{"X-Watch-CSRF":cfg["csrf"]})
+# Unconfigured HA entity list returns clean empty state.
+status,data=uicall("/api/ha-entities")
+assert status==200 and json.loads(data)=={"configured":False,"entities":[]}
 # Actual UI endpoints, not an alternate public management API.
 try:
  call(prefix+"/api/config")
@@ -92,41 +96,103 @@ fresh=json.loads(data);assert fresh["config"]["Groups"][0]["Title"]=="更新后�
 assert call("/watch/v1/health")["gatewayId"]==health["gatewayId"]
 assert call("/watch/v1/dashboard",token=credential["deviceToken"])
 assert uicall("/api/save","POST",request,authenticated)[0]==409 # stale browser
-bad=copy.deepcopy(fresh["config"]);bad["Server"]["Listen"]="0.0.0.0:8765"
-assert uicall("/api/save","POST",{"Config":bad,"Hash":fresh["hash"]},authenticated)[0]==409
-# A structurally valid TLS config with an unassigned bind address must not
-# strand the web UI or replace the working configuration.
-with tempfile.TemporaryDirectory() as td:
- cert=pathlib.Path(td)/"cert.pem";key=pathlib.Path(td)/"key.pem"
- subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=unused","-keyout",str(key),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
- bad=copy.deepcopy(fresh["config"]);bad["Server"]["Listen"]="192.168.255.253:8765";bad["Server"]["TrustedProxies"]=["192.168.255.254/32"]
- status,data=uicall("/api/save","POST",{"Config":bad,"Hash":fresh["hash"],"Certificate":cert.read_text(),"PrivateKey":key.read_text()},authenticated)
+# Privileged port and public IP bind must be rejected.
+for bad_listen in (":80","8.8.8.8:8765"):
+ bad=copy.deepcopy(fresh["config"]);bad["Server"]["Listen"]=bad_listen
+ assert uicall("/api/save","POST",{"Config":bad,"Hash":fresh["hash"]},authenticated)[0]==409
+# Port conflict must fail cleanly and roll back to previous working config.
+busy=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+busy.bind(("0.0.0.0",0))
+busy.listen(1)
+busy_port=busy.getsockname()[1]
+try:
+ bad=copy.deepcopy(fresh["config"]);bad["Server"]["Listen"]=":"+str(busy_port)
+ status,data=uicall("/api/save","POST",{"Config":bad,"Hash":fresh["hash"]},authenticated)
  assert status==409,(status,data)
+finally:
+ busy.close()
 assert call("/watch/v1/health")["ok"]
 assert json.loads(uicall("/api/config")[1])["hash"]==fresh["hash"]
+
 lanips=[i["local"] for link in json.loads(subprocess.check_output(["ip","-j","-4","addr","show"],text=True)) for i in link.get("addr_info",[]) if i.get("scope")=="global" and any(ipaddress.ip_address(i["local"]) in ipaddress.ip_network(n) for n in ["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"])]
 assert lanips, "CI runner requires a private IPv4 fixture"
 lan=lanips[0]
+assert lan in fresh["lanIPs"], (lan, fresh["lanIPs"])
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def lanhealth(url,headers):
+ try:
+  with opener.open(urllib.request.Request(url,headers=headers),timeout=5) as response:return response.status
+ except urllib.error.HTTPError as e:return e.code
+# Standard Lucky LAN HTTP forwarding works on default :8765 without Lucky IP or X-Forwarded-Proto.
+endpoint="http://"+lan+":8765/watch/v1/health"
+assert lanhealth(endpoint,{})==200
+assert lanhealth(endpoint,{"X-Forwarded-Proto":"http","X-Forwarded-For":"203.0.113.8"})==403
+assert lanhealth(endpoint,{"X-Forwarded-Proto":"https","X-Forwarded-For":"203.0.113.8"})==200
+
+# Changing the forwarding port via UI switches listener cleanly without TrustedProxies.
+probe_sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+probe_sock.bind(("0.0.0.0",0))
+custom_port=probe_sock.getsockname()[1]
+probe_sock.close()
+assert custom_port>=1024 and custom_port!=8765
 new=copy.deepcopy(fresh["config"])
-new["Server"]["Listen"]=lan+":8765"
-new["Server"]["TrustedProxies"]=[lan+"/32"]
+new["Server"]["Listen"]=":"+str(custom_port)
+new["Server"]["TrustedProxies"]=[]
 status,data=uicall("/api/save","POST",{"Config":new,"Hash":fresh["hash"]},authenticated)
 assert status==200,(status,data)
-opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-endpoint="http://"+lan+":8765/watch/v1/health"
-def lanhealth(headers):
- try:
-  with opener.open(urllib.request.Request(endpoint,headers=headers),timeout=5) as response:return response.status
- except urllib.error.HTTPError as e:return e.code
-assert lanhealth({})==403
-assert lanhealth({"X-Forwarded-Proto":"http","X-Forwarded-For":"203.0.113.8"})==403
-assert lanhealth({"X-Forwarded-Proto":"https","X-Forwarded-For":"203.0.113.8"})==200
-lanconfig=json.loads(uicall("/api/config")[1])
-assert not lanconfig["config"]["Server"]["TLSCert"]
-status,data=uicall("/api/save","POST",{"Config":fresh["config"],"Hash":lanconfig["hash"]},authenticated)
-assert status==200,(status,data)
+custom_ep="http://"+lan+":"+str(custom_port)+"/watch/v1/health"
+assert lanhealth(custom_ep,{})==200
+assert call("/watch/v1/health",base="http://"+lan+":"+str(custom_port))["gatewayId"]==health["gatewayId"]
+
+# Synthetic local HTTP Home Assistant fixture for /api/ha-probe and /api/ha-entities.
+class HAHandler(http.server.BaseHTTPRequestHandler):
+ def log_message(self,*args):pass
+ def do_GET(self):
+  if self.headers.get("Authorization")!="Bearer ci-ha-token":
+   self.send_response(401);self.end_headers();return
+  if self.path=="/api/":
+   payload=b'{"message":"API running."}'
+  elif self.path=="/api/states":
+   payload=json.dumps([
+    {"entity_id":"lock.front","state":"locked","attributes":{"friendly_name":"前门锁"}},
+    {"entity_id":"light.dead","state":"unavailable","attributes":{"friendly_name":"离线灯"}},
+    {"entity_id":"light.study","state":"off","attributes":{"friendly_name":"书房灯"}},
+    {"entity_id":"switch.plug","state":"on","attributes":{"friendly_name":"书桌插座","device_class":"outlet"}},
+    {"entity_id":"scene.sleep","state":"unknown","attributes":{"friendly_name":"睡眠模式"}},
+    {"entity_id":"sensor.temp","state":"24.5","attributes":{"friendly_name":"客厅温度","device_class":"temperature","unit_of_measurement":"°C"}}
+   ],ensure_ascii=False).encode()
+  else:
+   self.send_response(404);self.end_headers();return
+  self.send_response(200);self.send_header("Content-Type","application/json");self.end_headers();self.wfile.write(payload)
+ha_srv=http.server.ThreadingHTTPServer(("127.0.0.1",0),HAHandler)
+ha_port=ha_srv.server_address[1]
+threading.Thread(target=ha_srv.serve_forever,daemon=True).start()
+try:
+ cur=json.loads(uicall("/api/config")[1])
+ with_ha=copy.deepcopy(cur["config"])
+ with_ha["Server"]["Listen"]=":8765"
+ with_ha["HA"]["BaseURL"]="http://127.0.0.1:"+str(ha_port)
+ status,data=uicall("/api/save","POST",{"Config":with_ha,"Hash":cur["hash"],"Token":"ci-ha-token"},authenticated)
+ assert status==200,(status,data)
+ status,data=uicall("/api/ha-probe","POST",{},authenticated)
+ assert status==200,(status,data)
+ status,data=uicall("/api/ha-entities")
+ assert status==200,(status,data)
+ res=json.loads(data)
+ assert res["configured"] is True and len(res["entities"])==5, res
+ ids=[x["entityId"] for x in res["entities"]]
+ assert "lock.front" not in ids and ids[-1]=="light.dead" and res["entities"][-1]["stateLabel"]=="不可用"
+ temp=[x for x in res["entities"] if x["entityId"]=="sensor.temp"][0]
+ assert temp["classLabel"]=="温度" and "24.5 °C" in temp["description"] and temp["suggestedIcon"]=="temp"
+ # Restore clean config without synthetic localhost HA URL before upgrade check.
+ cur2=json.loads(uicall("/api/config")[1])
+ status,data=uicall("/api/save","POST",{"Config":fresh["config"],"Hash":cur2["hash"]},authenticated)
+ assert status==200,(status,data)
+finally:
+ ha_srv.shutdown();ha_srv.server_close()
+
 assert call("/watch/v1/health")["gatewayId"]==health["gatewayId"]
-print("Private HTTP reverse-proxy listener with HTTPS attestation verified")
+print("Custom LAN forwarding port and HA Chinese entity listing verified")
 assert uicall("/api/devices/"+credential["deviceId"]+"/grant","POST",{"items":["cpu"]},authenticated)[0]==200
 assert uicall("/api/devices/"+credential["deviceId"]+"/revoke","POST",{},authenticated)[0]==200
 try:
