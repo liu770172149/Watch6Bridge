@@ -1,16 +1,17 @@
 #!/bin/bash
 set -euo pipefail
-p="$1"
+[[ $# == 2 ]] || { echo 'usage: validate-fpk-layout.sh <project> <expected-version>' >&2; exit 2; }
+p="$1"; version="$2"
 for path in manifest ICON.PNG ICON_256.PNG config/privilege config/resource app/config.default.yaml app/bin/watch-gateway app/bin/watch-gateway-admin; do test -f "$p/$path"; done
 for name in main install_init install_callback upgrade_init upgrade_callback uninstall_init uninstall_callback config_init config_callback; do
  test -x "$p/cmd/$name"; bash -n "$p/cmd/$name"
 done
 bash -n "$p/cmd/common" "$p/app/bin/watch-gateway-admin"
-python3 - "$p" <<'PY'
-import json, pathlib, struct, sys
+python3 - "$p" "$version" <<'PY'
+import json, pathlib, re, struct, sys
 p=pathlib.Path(sys.argv[1])
 m=dict(line.strip().split("=",1) for line in (p/"manifest").read_text().splitlines() if line.strip() and not line.startswith("#"))
-assert m["appname"]=="Watch6Gateway" and m["version"]=="0.1.0-4" and m["platform"]=="x86" and m["service_port"]=="8765" and m["source"]=="thirdparty"
+assert m["appname"]=="Watch6Gateway" and m["version"]==sys.argv[2] and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-[0-9]+", m["version"]) and m["platform"]=="x86" and m["service_port"]=="8765" and m["source"]=="thirdparty"
 v=json.loads((p/"config/privilege").read_text())
 assert v["defaults"]["run-as"]=="package" and "join-groups" not in v
 assert json.loads((p/"config/resource").read_text())=={}
