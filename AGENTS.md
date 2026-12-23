@@ -12,6 +12,14 @@
 - 先读 [音乐开发计划](doc/WATCH_MUSIC_PLAN.md) 与 [HAP 构建预研](doc/WATCH_HAP_BUILD.md)。以下历史手机伴侣规则仅适用于暂停工作线。
 - 以 main 为当前维护和 CI 基线；旧 dev/watch-music 保留历史。音乐任务只改 watchmusic/、相关文档及明确授权的手表 CI。保持 code/fintune/、android/、watchhomeass/ 不变（独立授权的对应工作线除外）。公开仓库不得提交真实账号、服务器地址、SID、Token 或签名材料。
 
+## 活跃工作线：WATCH 6 腕上控制台（main / watchhomeass）
+
+- 先读 `watchhomeass/WATCH_HOMEASS_V1_PLAN.md` 与 `watchhomeass/WATCH_HOMEASS_V1_DETAILED_PLAN.md`，按里程碑（M0 → M1 → M2 → M3）推进并同步勾选状态与验证记录。
+- 目录隔离：仅修改 `watchhomeass/` 及 `.github/workflows/watchhomeass-*.yml`；保持 `watchmusic/`、`android/`、`code/fintune/`、`fintune/` 与未跟踪目录（如 `code/WatchLink/`）不变。
+- 构建与验证方式：不在本机编译 Go 或 HarmonyOS HAP；所有编译、单测、FPK/HAP 打包与冒烟均由 GitHub Actions Linux runner 执行。推送前本机可执行 `node --check`、静态格式核对（如 Go `gofmt` 缩进/导入排序/LF/单末尾换行）与暂存区 UTF-8 校验。
+- 网关与 Lucky 拓扑基线：飞牛原生网关仅配置转发端口（默认 `:8765`），直连仅放行私网/回环对端且仅挂载 `/watch/v1/*`；用户通过标准 Lucky Web 反向代理子规则（公网 HTTPS 域名 → `http://<fnOS 内网 IPv4>:<端口>`）转发，不依赖 Lucky 路径过滤或自定义请求头。
+- 脱敏红线：公开仓库、日志与测试样例中绝不提交真实公网域名、真实 IPv4/IPv6、真实 `gatewayId`、Home Assistant Token、设备 Token、用户家中真实 `entity_id` 或签名证书。
+
 ## 产品边界（历史手机伴侣工作线）
 
 手机没有 Root，使用者已安装 Shizuku、Dhizuku，但首版必须在缺少两者时正常运行。保留原版华为运动健康，不依赖 LSPosed、私有接口或修改宿主。目标是真机 WATCH 6，手表前台展示应用内卡片。不得将 FinTune 的音频后台模式用于普通数据同步。
@@ -25,6 +33,7 @@
 1. 按[测试清单](doc/TESTING.md)选择与改动相关的检查。没有设备或工具时写明未验证项，不能用模拟结果代替真机结果。
 2. 本地可能开启透明加密。先逐个读取拟提交的文件，检查 UTF-8 文本与二进制格式，再按路径暂存。检查 Git 暂存对象和工作区内容是否一致，文本只允许预期的换行转换。遇到密文、私钥、签名配置或个人路径先排除并报告。
 3. 检查 `git diff --cached --stat` 和 `git diff --cached --check`。仅在用户授权范围内推送。推送后从远端重新获取，核对提交 ID、可读性及文件内容。不要把本机回读等同于另一台机器构建成功。
+4. **中文提交与自动触发 CI**：所有 Git commit message 统一使用中文。在用户授权的工作线内（如 `watchhomeass/`），每次完成代码或文档改动并通过提交前检查后，直接提交并推送到 `main` 以触发对应的 GitHub Actions workflow，持续跟踪至本次运行结束并向用户汇报真实结果（Run ID、结论与产物摘要）。
 
 ## 强制代码审查与质量门禁（音乐工作线）
 
