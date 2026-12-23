@@ -1,6 +1,7 @@
 'use strict';
 const base='/app/Watch6Gateway', $=id=>document.getElementById(id);
 let current=null,draft=null,draftHash=null,busy=false,dirty=false,pairTimer=null;
+let haGeneration=0;
 let haState={loaded:false,loading:false,configured:false,error:'',entities:[]};
 let haSearch=new WeakMap(),haManual=new WeakMap(),haAuto=new WeakMap();
 const clone=o=>JSON.parse(JSON.stringify(o));
@@ -83,6 +84,7 @@ function updateLuckyGuide(){
 function renderHAStatus(){
  const box=$('ha-entities-status');if(!box)return;
  box.className='ha-banner';
+ if(!haDraftMatchesSaved()){box.textContent='HA 地址或 Token 已修改，请保存后再拉取实体列表。';return;}
  if(haState.loading){box.textContent='正在从 Home Assistant 拉取实体列表…';return;}
  if(haState.error){box.className='ha-banner warn';box.textContent='HA 实体获取失败（'+haState.error+'）。已保留现有配置，可点击「刷新 HA 实体」重试或切换手动填写。';return;}
  if(!haState.loaded){box.textContent=current?.config?.HA?.BaseURL?'等待拉取 Home Assistant 实体列表…':'尚未配置 Home Assistant：请先在「Home Assistant」页填写地址与 Token 并保存，再回到此页下拉选择实体。';return;}
@@ -91,27 +93,41 @@ function renderHAStatus(){
  box.className='ha-banner ok';
  box.textContent='已从 Home Assistant 加载 '+haState.entities.length+' 个受支持实体（其中 '+avail+' 个当前在线；涵盖灯光、开关、场景与传感器）。';
 }
+function invalidateHAEntities(){
+ haGeneration++;
+ haState={loaded:false,loading:false,configured:false,error:'',entities:[]};
+ renderHAStatus();renderGroups();
+}
+function haDraftMatchesSaved(){
+ return Boolean(current&&draft&&draft.HA.BaseURL===current.config.HA.BaseURL&&!$('token').value.trim());
+}
 async function loadHAEntities(notify=false){
- if(haState.loading)return;
+ if(haState.loading||!haDraftMatchesSaved())return;
+ const generation=++haGeneration,hash=current.hash;
+ const isCurrent=()=>generation===haGeneration&&current?.hash===hash&&haDraftMatchesSaved();
  haState.loading=true;haState.error='';renderHAStatus();
  try{
   const d=await api('ha-entities');
+  if(!isCurrent())return;
   haState={loaded:true,loading:false,configured:Boolean(d.configured),error:'',entities:Array.isArray(d.entities)?d.entities:[]};
   renderHAStatus();renderGroups();
   if(notify)message(haState.configured?('已刷新 '+haState.entities.length+' 个 HA 实体'):'尚未配置 Home Assistant','success');
  }catch(e){
+  if(!isCurrent())return;
   haState={loaded:true,loading:false,configured:Boolean(current?.config?.HA?.BaseURL),error:e.message||'请求失败',entities:[]};
   renderHAStatus();renderGroups();
   if(notify)message(e.message,'error');
  }
 }
 async function load(force=false){
- const d=await api('config');current=d;serviceStatus();
+ const d=await api('config');const hashChanged=current?.hash!==d.hash;current=d;serviceStatus();
  if(force||!dirty){
   draft=clone(d.config);draftHash=d.hash;
   haSearch=new WeakMap();haManual=new WeakMap();haAuto=new WeakMap();
-  resetSensitive();render();dirty=false;$('dirty').textContent='未修改';
+  resetSensitive();if(hashChanged||force)invalidateHAEntities();render();dirty=false;$('dirty').textContent='未修改';
  }
+ if(hashChanged&&dirty)invalidateHAEntities();
+ if(activeTab()==='items'&&!haState.loaded&&!haState.loading)loadHAEntities(false);
  if(d.message)message(d.message,'error');
 }
 const types=[['metric_readonly','飞牛指标'],['ha_state','HA 只读状态'],['ha_switch','HA 灯光/开关'],['ha_scene','HA 场景'],['wol','网络唤醒 WOL']];
@@ -134,7 +150,8 @@ function render(){
  const hasLegacyTLS=Boolean(draft.Server.TLSCert);
  $('legacy-tls-box').hidden=!hasLegacyTLS;
  if(hasLegacyTLS)$('tls-state').textContent='检测到旧版配置了内网 TLS 证书。如已改由 Lucky 负责公网 HTTPS 转发，建议勾选下方选项清除旧证书。';
- const h=$('ha-fields');h.replaceChildren();input(h,draft.HA,'BaseURL','HA HTTP(S) 地址（例如 http://192.168.1.20:8123）');
+ const h=$('ha-fields');h.replaceChildren();const haURL=input(h,draft.HA,'BaseURL','HA HTTP(S) 地址（例如 http://192.168.1.20:8123）');
+ haURL.addEventListener('input',()=>invalidateHAEntities());
  $('token-state').textContent=draft.HA.TokenFile?'Token 已配置，内容不可查看':'尚未配置 Token';
  const adv=$('advanced-fields');adv.replaceChildren();
  [['PairTTL','配对码有效期（秒）'],['TokenTTL','设备 Token 有效期（秒）'],['IdempotencyTTL','操作记录去重有效期（秒）'],['StaleAfter','状态过期时间（秒）'],['DashboardTimeout','仪表盘超时（毫秒）'],['ItemTimeout','单项超时（毫秒）']].forEach(([k,t])=>input(adv,draft.Server,k,t,'number'));
@@ -281,7 +298,8 @@ async function loadDevices(){
 }
 $('add-group').onclick=()=>{if(draft){draft.Groups.push({ID:'',Title:'新分组',Items:[newItem()]});changed();renderGroups();}};
 $('ha-entities-refresh').onclick=()=>action(async()=>{await loadHAEntities(true);});
-for(const id of ['token','disable-tls'])$(id).oninput=changed;
+$('token').oninput=()=>{changed();invalidateHAEntities();};
+$('disable-tls').oninput=changed;
 $('refresh').onclick=()=>action(async()=>{await load();message('状态已更新','success');});
 $('discard').onclick=()=>action(async()=>{if(!dirty||confirm('放弃未保存修改？'))await load(true);});
 $('restart').onclick=()=>action(async()=>{if(!confirm('重启网关？未保存的修改不会应用。'))return;await api('restart',{});await load();message('网关已重启','success');});
@@ -291,8 +309,8 @@ $('save').onclick=()=>action(async()=>{
  const saveDraft=clone(draft);
  if(!String(saveDraft.Server.Listen||'').startsWith(':')){saveDraft.Server.Listen=':'+portFromListen(saveDraft.Server.Listen);}
  saveDraft.Server.TrustedProxies=[];
+ invalidateHAEntities();
  await api('save',{Config:saveDraft,Hash:draftHash,Token:$('token').value.trim(),DisableTLS:$('disable-tls').checked});
- haState.loaded=false;
  await load(true);
  if(activeTab()==='items')loadHAEntities(false);
  message('已保存并应用配置','success');

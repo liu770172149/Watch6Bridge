@@ -276,6 +276,8 @@ function testStateMachineSync(): void {
   equal(decideCardTap(sw, true, false), 'refresh_first', 'low stale');
   equal(decideCardTap(sw, false, true), 'ignore', 'busy');
   equal(decideCardTap(med, false, false), 'require_hold', 'medium hold');
+  equal(decideCardTap(med, true, false), 'refresh_first', 'medium stale');
+  equal(isDashboardStale(1000, 30, 999), true, 'clock rollback stale');
   equal(decideCardTap(ro, false, false), 'ignore', 'readonly');
   equal(decideCardTap(unavail, false, false), 'refresh_first', 'unavailable');
 
@@ -362,7 +364,7 @@ async function testOperationPolling(): Promise<void> {
     3,
     1500
   );
-  equal(res2.settled, true, 'poll2 settled');
+  equal(res2.settled, false, 'poll2 unresolved');
   equal(res2.status, 'unknown', 'poll2 unknown');
   equal(res2.attempts, 3, 'poll2 bounded 3');
 
@@ -394,7 +396,8 @@ async function testOperationPolling(): Promise<void> {
     1500
   );
   equal(res4.status, 'unknown', 'poll4 404 unknown');
-  equal(calls4, 1, 'poll4 1 attempt');
+  equal(res4.settled, false, 'poll4 404 not terminal');
+  equal(calls4, 3, 'poll4 bounded 3 attempts');
 }
 
 async function main(): Promise<void> {

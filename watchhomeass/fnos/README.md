@@ -2,7 +2,7 @@
 
 ## 安装（无需 SSH）
 
-1. 从 WatchHomeAss gateway CI 下载并解压 **Watch6Gateway-0.1.0-4-x86-unsigned.fpk**，在飞牛应用中心手动安装。已安装 0.1.0-1 / 0.1.0-2 / 0.1.0-3 的用户请直接升级，不要先卸载。本包用官方 fnpack 1.3.4 生成未签名调试包；系统若要求签名，使用自己的官方开发者证书，不绕过验证。
+1. 从 WatchHomeAss gateway CI 下载并解压 **Watch6Gateway-0.1.0-5-x86-unsigned.fpk**，在飞牛应用中心手动安装。已安装 0.1.0-1 / 0.1.0-2 / 0.1.0-3 / 0.1.0-4 的用户请直接升级，不要先卸载。本包用官方 fnpack 1.3.4 生成未签名调试包；系统若要求签名，使用自己的官方开发者证书，不绕过验证。
 2. 安装向导选择存储位置。推荐“飞牛应用数据目录”，随所选存储卷保存在系统的应用数据目录。也可输入已有的 `/volN/...` 自定义父目录（须已通过飞牛授权应用用户写入、非其他用户可写共享路径）。程序创建专用私有 `Watch6Gateway/` 子目录，不修改父目录权限。旧版第一次升级可迁移到自定义位置，原文件保留；后续升级继续使用之前选择的位置。
 3. 应用中心启动，在飞牛桌面打开 WATCH 6 网关图标（仅管理员可打开；支持局域网 HTTP 或 HTTPS 飞牛管理入口，HTTP 入口会展示非阻塞安全提示）。初装默认监听转发端口 `:8765`，仅接受局域网私网与本机访问，自动拒绝直接公网 IP 连接。
 4. 所有正常配置通过界面完成，点击“保存并应用”后服务自动重启。新配置不能启动（如端口冲突）时自动恢复旧配置；管理界面仍可用。界面未保存内容不写入磁盘。
@@ -30,6 +30,6 @@
 
 ## CI 与验收
 
-由 GitHub Actions 执行 Go vet/race、JS 语法检查、Linux amd64 编译、真实二进制自定义端口私网 HTTP 转发、合成 HA `/api/states` 实体中文列表拉取、模拟 fnOS 生命周期、UI API 管理权限与 CSRF、配对授权、配置持久化与端口冲突回滚，并构建/静态校验 `0.1.0-4` FPK。模拟 fnOS 验证不等同于实机应用中心或 Lucky/HA/WATCH 6 真机验收。
+由 GitHub Actions 执行 Go vet/race、JS 语法检查、Linux amd64 编译、真实二进制自定义端口私网 HTTP 转发、合成 HA `/api/states` 实体中文列表拉取、模拟 fnOS 生命周期、UI API 管理权限与 CSRF、配对授权、配置持久化与端口冲突回滚，并构建/静态校验 `0.1.0-5` FPK。模拟 fnOS 验证不等同于实机应用中心或 Lucky/HA/WATCH 6 真机验收。
 
 官方参考：[统一网关](https://developer.fnnas.com/docs/core-concepts/gateway-registration/)、[安装向导](https://developer.fnnas.com/docs/core-concepts/wizard/)、[应用入口](https://developer.fnnas.com/docs/core-concepts/app-entry/)。

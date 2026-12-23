@@ -28,6 +28,19 @@ with tempfile.TemporaryDirectory() as tmp:
         shutil.copyfile(src, (dst_proto / name).with_suffix(".ts"))
     shutil.copyfile(test_file, work / "watch_protocol.test.ts")
 
+    # Copy real app orchestration, HTTP and persistence adapters. Only HarmonyOS boundaries are replaced.
+    common_src = proto_dir.parent / "common"
+    common_dst = work / "common"
+    common_dst.mkdir()
+    shutil.copyfile(test_file.parent / "controller_mocks/PlatformMocks.ts", common_dst / "PlatformMocks.ts")
+    for name in ("AppController", "GatewayClient", "PrefsStore"):
+        src = (common_src / (name + ".ets")).read_text(encoding="utf-8")
+        for module in ("@kit.PerformanceAnalysisKit", "@kit.NetworkKit", "@kit.ArkData", "@kit.AbilityKit",
+                       "./CtxHolder", "./CryptoRandom", "./CredentialStore", "./Haptics", "./NetworkMonitor"):
+            src = src.replace("from '" + module + "'", "from './PlatformMocks'")
+        (common_dst / (name + ".ts")).write_text(src, encoding="utf-8")
+    shutil.copyfile(test_file.parent / "watch_controller.test.ts", work / "watch_controller.test.ts")
+
     tsc_cmd = [
         "tsc",
         "--strict",
@@ -35,9 +48,10 @@ with tempfile.TemporaryDirectory() as tmp:
         "--module", "commonjs",
         "--moduleResolution", "node",
         "--outDir", "out",
-        "watch_protocol.test.ts",
+        "watch_protocol.test.ts", "watch_controller.test.ts",
     ]
     subprocess.run(tsc_cmd, cwd=work, check=True)
     subprocess.run(["node", "out/watch_protocol.test.js"], cwd=work, check=True)
+    subprocess.run(["node", "out/watch_controller.test.js"], cwd=work, check=True)
 
 print("All watchhomeass portable protocol tests passed.")

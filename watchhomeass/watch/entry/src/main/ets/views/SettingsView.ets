@@ -2,6 +2,7 @@ import { appController, UnpairOutcome } from '../common/AppController';
 
 @Component
 export struct SettingsView {
+  @StorageProp('bannerText') bannerText: string = '';
   @StorageProp('maskedServer') maskedServer: string = '未配置';
   @StorageProp('gatewayShortId') gatewayShortId: string = '--';
   @StorageProp('revision') revision: number = 0;
@@ -23,11 +24,16 @@ export struct SettingsView {
     }
     this.working = true;
     this.errorMsg = '';
-    const res: UnpairOutcome = await appController.unpair();
-    this.working = false;
-    if (!res.ok) {
-      this.errorMsg = res.message;
-      this.showForceClear = res.remoteUnreachable;
+    try {
+      const res: UnpairOutcome = await appController.unpair();
+      if (!res.ok) {
+        this.errorMsg = res.message;
+        this.showForceClear = res.remoteUnreachable;
+      }
+    } catch (_) {
+      this.errorMsg = '解绑失败，请重试';
+    } finally {
+      this.working = false;
     }
   }
 
@@ -36,8 +42,15 @@ export struct SettingsView {
       return;
     }
     this.working = true;
-    await appController.forceClearLocalCredential();
-    this.working = false;
+    try {
+      if (!await appController.forceClearLocalCredential()) {
+        this.errorMsg = '本机凭据清理未完成，请重试';
+      }
+    } catch (_) {
+      this.errorMsg = '本机凭据清理未完成，请重试';
+    } finally {
+      this.working = false;
+    }
   }
 
   build() {
@@ -94,6 +107,9 @@ export struct SettingsView {
           .backgroundColor('#161A20')
           .borderRadius(16)
 
+          if (this.bannerText.length > 0) {
+            Text(this.bannerText).fontSize(11).fontColor('#FBBF24').textAlign(TextAlign.Center)
+          }
           if (this.errorMsg.length > 0) {
             Text(this.errorMsg)
               .fontSize(11)
@@ -179,7 +195,7 @@ export struct SettingsView {
               appController.backToDashboard();
             })
 
-          Text('腕上智控 0.1.0-dev')
+          Text('腕上智控 0.1.1-dev')
             .fontSize(10)
             .fontColor('#64748B')
             .margin({ top: 2 })

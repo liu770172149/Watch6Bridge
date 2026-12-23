@@ -27,10 +27,15 @@ export struct PairView {
     this.testing = true;
     this.statusMsg = '正在测试连接…';
     this.statusOk = false;
-    const res: HealthCheckOutcome = await appController.testConnection(this.serverUrl);
-    this.testing = false;
-    this.statusOk = res.ok;
-    this.statusMsg = res.message;
+    try {
+      const res: HealthCheckOutcome = await appController.testConnection(this.serverUrl);
+      this.statusOk = res.ok;
+      this.statusMsg = res.message;
+    } catch (_) {
+      this.statusMsg = '测试失败，请稍后重试';
+    } finally {
+      this.testing = false;
+    }
   }
 
   private async runPair(): Promise<void> {
@@ -40,13 +45,18 @@ export struct PairView {
     this.pairing = true;
     this.statusMsg = '正在配对…';
     this.statusOk = false;
-    const errMsg: string = await appController.pairWithGateway(this.serverUrl, this.pairCode);
-    this.pairing = false;
-    if (errMsg.length > 0) {
-      this.statusOk = false;
-      this.statusMsg = errMsg;
-    } else {
-      this.pairCode = '';
+    try {
+      const errMsg: string = await appController.pairWithGateway(this.serverUrl, this.pairCode);
+      if (errMsg.length > 0) {
+        this.statusOk = false;
+        this.statusMsg = errMsg;
+      } else {
+        this.pairCode = '';
+      }
+    } catch (_) {
+      this.statusMsg = '配对失败，请检查网关并重新生成配对码';
+    } finally {
+      this.pairing = false;
     }
   }
 

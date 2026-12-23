@@ -1,5 +1,4 @@
 import { appController } from '../common/AppController';
-import { Haptics } from '../common/Haptics';
 import { CardGroup, CardItem } from '../protocol/Models';
 import {
   HOLD_DURATION_MS,
@@ -17,6 +16,7 @@ export struct DashboardView {
   @StorageProp('refreshing') refreshing: boolean = false;
   @StorageProp('networkOnline') networkOnline: boolean = true;
   @StorageProp('busyActionId') busyActionId: string = '';
+  @StorageProp('pendingUnresolved') pendingUnresolved: boolean = false;
   @StorageProp('busyStatusText') busyStatusText: string = '';
   @StorageProp('bannerText') bannerText: string = '';
   @StorageProp('bannerKind') bannerKind: string = 'info';
@@ -29,6 +29,7 @@ export struct DashboardView {
   private crownAccum: number = 0;
   private holdTimer: number = -1;
   private holdStartMs: number = 0;
+  private holdEpoch: number = -1;
   private holdStartX: number = 0;
   private holdStartY: number = 0;
   private holdTriggered: boolean = false;
@@ -53,10 +54,14 @@ export struct DashboardView {
   }
 
   private startHold(item: CardItem, x: number, y: number): void {
-    if (this.busyActionId.length > 0 || !item.available || item.risk !== 'medium') {
+    if (this.busyActionId.length > 0 || this.pendingUnresolved || this.refreshing || item.risk !== 'medium') {
       return;
     }
     this.cancelHold();
+    this.holdEpoch = appController.beginCardHold(item);
+    if (this.holdEpoch < 0) {
+      return;
+    }
     this.holdingId = item.id;
     this.holdProgress = 4;
     this.holdStartMs = Date.now();
@@ -77,8 +82,7 @@ export struct DashboardView {
         const target: CardItem = this.holdItem;
         this.holdTriggered = true;
         this.cancelHold();
-        Haptics.tapConfirm();
-        appController.dispatchCardAction(target);
+        appController.dispatchCardAction(target, this.holdEpoch);
       }
     }, HOLD_STEP_MS);
   }
@@ -306,7 +310,7 @@ export struct DashboardView {
               .backgroundColor('#232933')
               .borderRadius(12)
               .onClick((): void => {
-                if (!this.refreshing) {
+                if (!this.refreshing && this.busyActionId.length === 0) {
                   appController.refreshDashboard(true);
                 }
               })
@@ -314,6 +318,12 @@ export struct DashboardView {
             .width('100%')
             .alignItems(VerticalAlign.Center)
 
+            if (this.pendingUnresolved && this.busyActionId.length === 0) {
+              Text('上次操作未确认 · 点击刷新核对')
+                .fontSize(11)
+                .fontColor('#FBBF24')
+                .textAlign(TextAlign.Center)
+            }
             if (this.bannerText.length > 0) {
               Text(this.bannerText)
                 .fontSize(11)
@@ -357,11 +367,11 @@ export struct DashboardView {
 
                 ForEach(group.items, (item: CardItem) => {
                   this.renderCard(item)
-                }, (item: CardItem): string => `${item.id}:${item.state}:${item.available}:${item.subtitle}`)
+                }, (item: CardItem): string => JSON.stringify(item))
               }
               .width('100%')
             }
-          }, (group: CardGroup): string => group.id)
+          }, (group: CardGroup): string => `${group.id}:${group.title}:${JSON.stringify(group.items)}`)
         }
 
         // Bottom settings entry

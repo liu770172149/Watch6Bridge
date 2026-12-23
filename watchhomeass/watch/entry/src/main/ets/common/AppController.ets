@@ -34,7 +34,10 @@ import { PrefsStore } from './PrefsStore';
 
 const TAG: string = 'WatchHomeAssCtrl';
 const DEFAULT_DEVICE_NAME: string = 'WATCH 6';
-const MAX_PENDING_RECOVERY_AGE_MS: number = 5 * 60 * 1000;
+interface PollWaiter {
+  id: number;
+  resolve: () => void;
+}
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -89,7 +92,14 @@ export class AppController {
   private revision: number = 0;
   private staleTimer: number = -1;
   private bannerTimer: number = -1;
-  private pollTimers: number[] = [];
+  private pollTimers: PollWaiter[] = [];
+  private actionGuard: GenerationGuard = new GenerationGuard();
+  private actionWorking: boolean = false;
+  private credentialWorking: boolean = false;
+  private credentialBlocked: boolean = false;
+  private resumeRequested: boolean = false;
+  private dashboardEpoch: number = 0;
+  private cards: CardGroup[] = [];
   private initialized: boolean = false;
   private inForeground: boolean = true;
 
@@ -110,6 +120,7 @@ export class AppController {
     AppStorage.setOrCreate('maskedServer', '未配置');
     AppStorage.setOrCreate('gatewayShortId', '--');
     AppStorage.setOrCreate('cancelHoldTick', 0);
+    AppStorage.setOrCreate('pendingUnresolved', false);
   }
 
   async bootstrap(): Promise<void> {
@@ -135,16 +146,27 @@ export class AppController {
     AppStorage.setOrCreate('lastServerUrl', savedUrl.length > 0 ? savedUrl : 'https://');
 
     try {
+      if (ctx === null) {
+        throw new Error('应用存储未初始化');
+      }
+      if (await PrefsStore.loadCredentialClearPending(ctx)) {
+        this.credentialBlocked = true;
+        await this.forceClearLocalCredential();
+        return;
+      }
       const loaded: StoredCredential | null = await CredentialStore.load(savedUrl.length > 0 ? savedUrl : undefined);
       if (loaded !== null) {
         this.applyCredential(loaded);
         AppStorage.setOrCreate('stage', 'dashboard');
-        await this.recoverPendingIfAny();
-        await this.refreshDashboard(false);
+        await this.resumeDashboard();
         return;
       }
     } catch (_) {
       hilog.warn(0x0001, TAG, 'credential load failed on startup');
+      this.credentialBlocked = true;
+      AppStorage.setOrCreate('stage', 'settings');
+      this.showBanner('读取本机安全存储失败，请重试清理或重启应用', 'error', 0);
+      return;
     }
 
     AppStorage.setOrCreate('stage', 'pair');
@@ -159,8 +181,12 @@ export class AppController {
 
   private clearLocalStateToPair(notice: string): void {
     this.guard.bump();
+    this.actionGuard.bump();
     this.cancelTimersAndHttp();
     this.cred = null;
+    this.cards = [];
+    this.credentialBlocked = false;
+    AppStorage.setOrCreate('pendingUnresolved', false);
     this.fetchedAtMs = 0;
     this.revision = 0;
     AppStorage.setOrCreate('groups', [] as CardGroup[]);
@@ -186,7 +212,8 @@ export class AppController {
       this.staleTimer = -1;
     }
     for (let i: number = 0; i < this.pollTimers.length; i++) {
-      clearTimeout(this.pollTimers[i]);
+      clearTimeout(this.pollTimers[i].id);
+      this.pollTimers[i].resolve();
     }
     this.pollTimers = [];
   }
@@ -226,35 +253,61 @@ export class AppController {
   private sleepCancellable(ms: number): Promise<void> {
     return new Promise<void>((resolve: () => void): void => {
       const id: number = setTimeout((): void => {
-        const idx: number = this.pollTimers.indexOf(id);
+        const idx: number = this.pollTimers.findIndex((w: PollWaiter): boolean => w.id === id);
         if (idx >= 0) {
           this.pollTimers.splice(idx, 1);
         }
         resolve();
       }, ms);
-      this.pollTimers.push(id);
+      const waiter: PollWaiter = { id: id, resolve: resolve };
+      this.pollTimers.push(waiter);
     });
+  }
+
+  private isDashboardActive(): boolean {
+    return this.inForeground && AppStorage.get<string>('stage') === 'dashboard' &&
+      this.cred !== null && !this.credentialBlocked;
+  }
+
+  private invalidateHold(): void {
+    this.dashboardEpoch += 1;
+    AppStorage.setOrCreate('cancelHoldTick', (AppStorage.get<number>('cancelHoldTick') ?? 0) + 1);
+  }
+
+  private suspendRequests(): void {
+    this.guard.bump();
+    this.actionGuard.bump();
+    this.cancelTimersAndHttp();
+    this.invalidateHold();
+    this.fetchedAtMs = 0;
+    AppStorage.setOrCreate('dashboardStale', true);
+    AppStorage.setOrCreate('refreshing', false);
+  }
+
+  private async resumeDashboard(): Promise<void> {
+    if (!this.isDashboardActive()) {
+      return;
+    }
+    if (this.actionWorking || this.credentialWorking) {
+      this.resumeRequested = true;
+      return;
+    }
+    this.resumeRequested = false;
+    await this.recoverPendingIfAny();
+    if (this.isDashboardActive() && !this.actionWorking) {
+      await this.refreshDashboard(false);
+    }
   }
 
   onForeground(): void {
     this.inForeground = true;
     this.netMonitor.refreshState();
-    const stage: string = AppStorage.get<string>('stage') ?? 'loading';
-    if (stage === 'dashboard' && this.cred !== null) {
-      this.recoverPendingIfAny().then((): void => {
-        this.refreshDashboard(false);
-      }).catch((): void => {});
-    }
+    this.resumeDashboard().catch((): void => {});
   }
 
   onBackground(): void {
     this.inForeground = false;
-    this.guard.bump();
-    this.cancelTimersAndHttp();
-    AppStorage.setOrCreate('refreshing', false);
-    AppStorage.setOrCreate('busyActionId', '');
-    AppStorage.setOrCreate('busyStatusText', '');
-    AppStorage.setOrCreate('cancelHoldTick', (AppStorage.get<number>('cancelHoldTick') ?? 0) + 1);
+    this.suspendRequests();
   }
 
   onDestroy(): void {
@@ -267,17 +320,20 @@ export class AppController {
   }
 
   openSettings(): void {
-    this.guard.bump();
-    this.cancelTimersAndHttp();
-    AppStorage.setOrCreate('cancelHoldTick', (AppStorage.get<number>('cancelHoldTick') ?? 0) + 1);
+    if (this.credentialWorking) {
+      return;
+    }
+    this.suspendRequests();
     AppStorage.setOrCreate('stage', 'settings');
   }
 
   backToDashboard(): void {
-    AppStorage.setOrCreate('stage', 'dashboard');
-    if (this.cred !== null) {
-      this.refreshDashboard(false);
+    if (this.credentialWorking || this.credentialBlocked || this.cred === null) {
+      this.showBanner('请先完成本机凭据清理', 'warn', 6000);
+      return;
     }
+    AppStorage.setOrCreate('stage', 'dashboard');
+    this.resumeDashboard().catch((): void => {});
   }
 
   async testConnection(rawUrl: string): Promise<HealthCheckOutcome> {
@@ -287,9 +343,8 @@ export class AppController {
     } catch (error) {
       return { ok: false, message: error instanceof Error ? error.message : '地址格式无效', latencyMs: 0 };
     }
-    const ctx = CtxHolder.ctx;
-    if (ctx !== null) {
-      PrefsStore.saveLastServerUrl(ctx, normalized).catch((): void => {});
+    if (this.credentialWorking || this.credentialBlocked || !this.inForeground) {
+      return { ok: false, message: '当前无法测试连接', latencyMs: 0 };
     }
     AppStorage.setOrCreate('lastServerUrl', normalized);
 
@@ -297,6 +352,9 @@ export class AppController {
     const startMs: number = Date.now();
     try {
       const h: HealthData = await this.client.getHealth(normalized, (): boolean => this.guard.isCurrent(token));
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        return { ok: false, message: '连接测试已取消', latencyMs: 0 };
+      }
       const latency: number = Date.now() - startMs;
       const shortGw: string = h.gatewayId.length > 8 ? h.gatewayId.slice(0, 8) : h.gatewayId;
       return { ok: true, message: `连接成功 (${latency}ms · #${shortGw})`, latencyMs: latency };
@@ -318,21 +376,26 @@ export class AppController {
       return '请输入 6 位数字配对码';
     }
 
-    const ctx = CtxHolder.ctx;
-    let clientId: string = '';
-    if (ctx !== null) {
-      await PrefsStore.saveLastServerUrl(ctx, normalized);
-      clientId = await PrefsStore.loadOrCreateClientDeviceId(ctx);
-    } else {
-      clientId = generateUuidV4();
+    if (this.credentialWorking || this.credentialBlocked || this.actionWorking || !this.inForeground) {
+      return '当前无法配对，请稍后重试';
     }
-    AppStorage.setOrCreate('lastServerUrl', normalized);
-
+    const ctx = CtxHolder.ctx;
+    if (ctx === null) {
+      return '应用存储未初始化，请重新打开应用';
+    }
+    this.credentialWorking = true;
     const token: number = this.guard.bump();
+    let saving: boolean = false;
     try {
+      await PrefsStore.saveLastServerUrl(ctx, normalized);
+      const clientId: string = await PrefsStore.loadOrCreateClientDeviceId(ctx);
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        return '配对已取消，请重新开始';
+      }
+      AppStorage.setOrCreate('lastServerUrl', normalized);
       const pairData: PairData = await this.client.pair(normalized, cleanCode, clientId, DEFAULT_DEVICE_NAME);
-      if (!this.guard.isCurrent(token)) {
-        return '';
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        return '配对已中断，请在网关生成新配对码';
       }
       const nextCred: StoredCredential = {
         serverUrl: normalized,
@@ -341,9 +404,26 @@ export class AppController {
         deviceToken: pairData.deviceToken,
         expiresAt: pairData.expiresAt
       };
+      // 清理旧会话未决记录后才持久化新凭据。
+      await PrefsStore.clearPendingOperation(ctx);
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        return '配对已中断，请在网关生成新配对码';
+      }
+      saving = true;
+      await PrefsStore.saveCredentialClearPending(ctx, true);
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        await this.deleteLocalCredential('配对已中断，请重新配对');
+        return '配对已中断，请在网关生成新配对码';
+      }
       await CredentialStore.save(nextCred);
-      if (ctx !== null) {
-        await PrefsStore.clearPendingOperation(ctx);
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        await this.deleteLocalCredential('配对已中断，请重新配对');
+        return '配对已中断，请在网关生成新配对码';
+      }
+      await PrefsStore.saveCredentialClearPending(ctx, false);
+      if (!this.guard.isCurrent(token) || !this.inForeground) {
+        await this.deleteLocalCredential('配对已中断，请重新配对');
+        return '配对已中断，请在网关生成新配对码';
       }
       this.applyCredential(nextCred);
       this.revision = pairData.revision;
@@ -351,19 +431,34 @@ export class AppController {
       AppStorage.setOrCreate('stage', 'dashboard');
       this.showBanner('配对成功', 'success', 3000);
       Haptics.tapConfirm();
-      await this.refreshDashboard(false);
       return '';
     } catch (error) {
-      const apiErr: ApiErrorInfo = toApiError(error as Object);
-      return mapUserErrorMessage(apiErr, 'pair');
+      if (saving) {
+        await this.deleteLocalCredential('配对未完成，请重新配对');
+      }
+      return mapUserErrorMessage(toApiError(error as Object), 'pair');
+    } finally {
+      this.credentialWorking = false;
+      if (this.isDashboardActive()) {
+        this.resumeDashboard().catch((): void => {});
+      }
     }
   }
 
   async refreshDashboard(showFeedback: boolean): Promise<boolean> {
     const c: StoredCredential | null = this.cred;
-    if (c === null) {
+    if (c === null || !this.isDashboardActive() || this.actionWorking || this.credentialWorking ||
+      AppStorage.get<boolean>('refreshing') === true) {
       return false;
     }
+    const hadPending: boolean = AppStorage.get<boolean>('pendingUnresolved') === true;
+    if (showFeedback) {
+      await this.recoverPendingIfAny();
+      if (!this.isDashboardActive() || this.actionWorking || AppStorage.get<boolean>('refreshing') === true) {
+        return false;
+      }
+    }
+    this.invalidateHold();
     const token: number = this.guard.bump();
     AppStorage.setOrCreate('refreshing', true);
     const startMs: number = Date.now();
@@ -376,10 +471,14 @@ export class AppController {
       if (!this.guard.isCurrent(token)) {
         return false;
       }
+      if (data.gatewayId !== c.gatewayId) {
+        throw new Error('网关标识不匹配，请检查地址');
+      }
       const nowMs: number = Date.now();
       this.fetchedAtMs = nowMs;
       this.staleAfterSec = data.staleAfterSec;
       this.revision = data.revision;
+      this.cards = data.groups;
       AppStorage.setOrCreate('groups', data.groups);
       AppStorage.setOrCreate('revision', data.revision);
       AppStorage.setOrCreate('lastSyncText', formatLocalTime(nowMs));
@@ -387,7 +486,7 @@ export class AppController {
       AppStorage.setOrCreate('dashboardStale', false);
       AppStorage.setOrCreate('refreshing', false);
       this.scheduleStaleTimer();
-      if (showFeedback) {
+      if (showFeedback && !hadPending && AppStorage.get<boolean>('pendingUnresolved') !== true) {
         this.showBanner('状态已刷新', 'info', 2000);
       }
       return true;
@@ -396,206 +495,338 @@ export class AppController {
         return false;
       }
       AppStorage.setOrCreate('refreshing', false);
+      this.fetchedAtMs = 0;
+      AppStorage.setOrCreate('dashboardStale', true);
       const apiErr: ApiErrorInfo = toApiError(error as Object);
       await this.handleCommonError(apiErr, 'dashboard');
       return false;
     }
   }
 
-  async handleCardTap(item: CardItem): Promise<void> {
-    const busyId: string = AppStorage.get<string>('busyActionId') ?? '';
-    const stale: boolean = isDashboardStale(this.fetchedAtMs, this.staleAfterSec, Date.now());
-    AppStorage.setOrCreate('dashboardStale', stale);
-    const decision = decideCardTap(item, stale, busyId.length > 0);
-    if (decision === 'ignore') {
-      return;
-    }
-    if (decision === 'require_hold') {
-      this.showBanner('中风险操作，请长按卡片确认', 'info', 2500);
-      return;
-    }
-    if (decision === 'refresh_first') {
-      const ok: boolean = await this.refreshDashboard(false);
-      if (ok) {
-        this.showBanner('状态已刷新，请再次点击确认', 'info', 3000);
+  private currentCard(item: CardItem): CardItem | null {
+    for (let i: number = 0; i < this.cards.length; i++) {
+      const items: CardItem[] = this.cards[i].items;
+      for (let j: number = 0; j < items.length; j++) {
+        const current: CardItem = items[j];
+        if (current.id === item.id && current.type === item.type && current.risk === item.risk &&
+          current.title === item.title && current.icon === item.icon && current.available === item.available &&
+          current.state === item.state && current.subtitle === item.subtitle && current.updatedAt === item.updatedAt) {
+          return current;
+        }
       }
-      return;
     }
-    Haptics.tapConfirm();
-    await this.dispatchCardAction(item);
+    return null;
   }
 
-  async dispatchCardAction(item: CardItem): Promise<void> {
-    const c: StoredCredential | null = this.cred;
-    if (c === null) {
-      return;
-    }
-    const busyId: string = AppStorage.get<string>('busyActionId') ?? '';
-    if (busyId.length > 0) {
-      return;
-    }
-    if (this.revision < 1) {
-      await this.refreshDashboard(false);
-      return;
-    }
+  private canAct(): boolean {
+    return this.isDashboardActive() && !this.actionWorking && !this.credentialWorking &&
+      AppStorage.get<boolean>('refreshing') !== true &&
+      AppStorage.get<boolean>('pendingUnresolved') !== true;
+  }
 
-    const requestId: string = generateUuidV4();
-    const pending: PendingOperation = {
-      requestId: requestId,
-      actionId: item.id,
-      serverUrl: c.serverUrl,
-      gatewayId: c.gatewayId,
-      createdAtMs: Date.now()
-    };
+  private freshCard(item: CardItem): boolean {
+    return this.revision > 0 && this.currentCard(item) !== null &&
+      !isDashboardStale(this.fetchedAtMs, this.staleAfterSec, Date.now());
+  }
+
+  private async refreshForConfirmation(): Promise<void> {
+    const ok: boolean = await this.refreshDashboard(false);
+    if (ok) {
+      this.showBanner('状态已刷新，请重新点击或长按确认', 'info', 3000);
+    }
+  }
+
+  async handleCardTap(item: CardItem): Promise<void> {
+    if (!this.canAct()) {
+      return;
+    }
+    const stale: boolean = !this.freshCard(item);
+    AppStorage.setOrCreate('dashboardStale', stale);
+    const decision = decideCardTap(item, stale, false);
+    if (decision === 'refresh_first') {
+      await this.refreshForConfirmation();
+    } else if (decision === 'require_hold') {
+      this.showBanner('中风险操作，请长按卡片确认', 'info', 2500);
+    } else if (decision === 'dispatch_low') {
+      await this.dispatchCardAction(item);
+    }
+  }
+
+  // 返回仪表盘快照编号；刷新、离开页面和后台均使旧长按失效。
+  beginCardHold(item: CardItem): number {
+    if (!this.canAct() || item.risk !== 'medium') {
+      return -1;
+    }
+    if (!item.available || !this.freshCard(item)) {
+      this.refreshForConfirmation().catch((): void => {});
+      return -1;
+    }
+    return this.dashboardEpoch;
+  }
+
+  private actionValid(c: StoredCredential, token: number): boolean {
+    return this.actionGuard.isCurrent(token) && this.cred === c && this.isDashboardActive();
+  }
+
+  private setBusy(id: string, text: string): void {
+    AppStorage.setOrCreate('busyActionId', id);
+    AppStorage.setOrCreate('busyStatusText', text);
+  }
+
+  private finishAction(): void {
+    this.actionWorking = false;
+    this.setBusy('', '');
+    if (this.resumeRequested && this.isDashboardActive()) {
+      this.resumeDashboard().catch((): void => {});
+    }
+  }
+
+  private setUnresolved(text: string): void {
+    AppStorage.setOrCreate('pendingUnresolved', true);
+    this.showBanner(text, 'warn', 0);
+  }
+
+  private async clearPendingInPrefs(): Promise<void> {
     const ctx = CtxHolder.ctx;
-    if (ctx !== null) {
-      await PrefsStore.savePendingOperation(ctx, pending);
+    if (ctx === null) {
+      throw new Error('应用存储未初始化');
     }
+    await PrefsStore.clearPendingOperation(ctx);
+    AppStorage.setOrCreate('pendingUnresolved', false);
+  }
 
-    const token: number = this.guard.bump();
-    AppStorage.setOrCreate('busyActionId', item.id);
-    AppStorage.setOrCreate('busyStatusText', '执行中…');
+  private verifyOperation(resp: ActionResponseData, pending: PendingOperation): ActionResponseData {
+    if (resp.gatewayId !== pending.gatewayId || resp.operation.requestId !== pending.requestId ||
+      resp.operation.actionId !== pending.actionId) {
+      throw new Error('操作结果标识不匹配');
+    }
+    return resp;
+  }
 
+  private isDefiniteRejection(err: ApiErrorInfo, c: StoredCredential): boolean {
+    if (err.gatewayId !== c.gatewayId || err.networkError) {
+      return false;
+    }
+    return (err.httpStatus === 400 && ['invalid_action', 'invalid_switch_state', 'unexpected_state'].includes(err.code)) ||
+      (err.httpStatus === 403 && err.code === 'forbidden') ||
+      (err.httpStatus === 409 && ['revision_mismatch', 'target_busy'].includes(err.code)) ||
+      (err.httpStatus === 429 && err.code === 'rate_limited');
+  }
+
+  async dispatchCardAction(item: CardItem, holdEpoch: number = -1): Promise<void> {
+    const c: StoredCredential | null = this.cred;
+    if (c === null || !this.canAct()) {
+      return;
+    }
+    // 中风险只能由当前快照的长按进入，普通点击不能绕过。
+    if (item.risk === 'medium' && holdEpoch !== this.dashboardEpoch) {
+      return;
+    }
+    if (!this.freshCard(item) || !item.available) {
+      await this.refreshForConfirmation();
+      return;
+    }
+    if (item.risk !== 'medium' && decideCardTap(item, false, false) !== 'dispatch_low') {
+      return;
+    }
+    const selected: CardItem | null = this.currentCard(item);
+    if (selected === null) {
+      return;
+    }
+    // 首个 await 前占有唯一动作槽；读请求代际不参与动作取消。
+    this.actionWorking = true;
+    const token: number = this.actionGuard.bump();
+    const revision: number = this.revision;
+    const epoch: number = this.dashboardEpoch;
+    this.setBusy(item.id, '准备执行…');
+    let pending: PendingOperation | null = null;
+    let sent: boolean = false;
+    let checkedEmpty: boolean = false;
     try {
-      const resp: ActionResponseData = await this.client.executeAction(
-        c.serverUrl,
-        c.deviceToken,
-        item,
-        this.revision,
-        requestId
-      );
-      if (!this.guard.isCurrent(token)) {
+      const ctx = CtxHolder.ctx;
+      if (ctx === null) {
+        throw new Error('应用存储未初始化');
+      }
+      const existing: PendingOperation | null = await PrefsStore.loadPendingOperation(ctx);
+      if (existing !== null) {
+        this.setUnresolved('上次操作未确认，请先刷新核对');
+        return;
+      }
+      checkedEmpty = true;
+      if (!this.actionValid(c, token)) {
+        return;
+      }
+      pending = {
+        requestId: generateUuidV4(),
+        actionId: selected.id,
+        serverUrl: c.serverUrl,
+        gatewayId: c.gatewayId,
+        createdAtMs: Date.now()
+      };
+      await PrefsStore.savePendingOperation(ctx, pending);
+      AppStorage.setOrCreate('pendingUnresolved', true);
+      if (!this.actionValid(c, token) || revision !== this.revision || epoch !== this.dashboardEpoch ||
+        !this.freshCard(selected)) {
+        await this.clearPendingInPrefs(); // 明确尚未 POST，才允许删除。
+        if (this.actionValid(c, token)) {
+          this.showBanner('状态已变化，请刷新后重新确认', 'warn', 4000);
+        }
+        return;
+      }
+      this.setBusy(item.id, '执行中…');
+      Haptics.tapConfirm();
+      sent = true;
+      const resp: ActionResponseData = this.verifyOperation(await this.client.executeAction(
+        c.serverUrl, c.deviceToken, selected, revision, pending.requestId
+      ), pending);
+      if (!this.actionValid(c, token)) {
         return;
       }
       if (resp.operation.status === 'pending') {
-        AppStorage.setOrCreate('busyStatusText', '确认中…');
         await this.runOperationPolling(c, pending, token);
-        return;
-      }
-      await this.clearPendingInPrefs();
-      AppStorage.setOrCreate('busyActionId', '');
-      AppStorage.setOrCreate('busyStatusText', '');
-      if (resp.operation.status === 'succeeded') {
-        const msg: string = resp.operation.message.length > 0 && resp.operation.message !== 'state confirmed'
-          ? resp.operation.message
-          : '操作已确认';
-        this.showBanner(msg, 'success', 3000);
-      } else if (resp.operation.status === 'failed') {
-        this.showBanner('执行失败，请检查设备状态', 'error', 4000);
       } else {
-        this.showBanner('结果未知，请刷新核对', 'warn', 4000);
+        await this.clearPendingInPrefs();
+        if (this.actionValid(c, token)) {
+          this.showOperationResult(resp.operation.status, resp.operation.message);
+        }
       }
-      await this.refreshDashboard(false);
     } catch (error) {
-      if (!this.guard.isCurrent(token)) {
+      if (!this.actionValid(c, token)) {
+        if (!sent && pending !== null) {
+          try {
+            await this.clearPendingInPrefs();
+          } catch (_) {
+            this.setUnresolved('本机记录清理失败，请刷新核对');
+          }
+        }
         return;
       }
       const apiErr: ApiErrorInfo = toApiError(error as Object);
-      if (apiErr.networkError) {
-        this.showBanner(mapUserErrorMessage(apiErr, 'action'), 'warn', 4500);
-        AppStorage.setOrCreate('busyStatusText', '核对中…');
+      if (!sent || pending === null) {
+        // 明确没有发送才允许清除本次可能部分写入的记录。
+        if (checkedEmpty) {
+          try {
+            if (pending !== null) {
+              await this.clearPendingInPrefs();
+            }
+            this.showBanner('本机存储或随机数异常，未发送操作，请重试', 'error', 5000);
+          } catch (_) {
+            this.setUnresolved('本机记录清理失败，未发送操作，请刷新核对');
+          }
+        } else {
+          this.setUnresolved('本机未决记录读取失败，未发送操作，请刷新核对');
+        }
+      } else if (shouldClearCredentialOnError(apiErr, c)) {
+        await this.handleCommonError(apiErr, 'action');
+      } else if (this.isDefiniteRejection(apiErr, c)) {
+        try {
+          await this.clearPendingInPrefs();
+          this.showBanner(mapUserErrorMessage(apiErr, 'action'), 'warn', 4000);
+        } catch (_) {
+          this.setUnresolved('本机记录清理失败，请刷新核对');
+        }
+      } else {
         await this.runOperationPolling(c, pending, token);
-        return;
       }
-      await this.clearPendingInPrefs();
-      AppStorage.setOrCreate('busyActionId', '');
-      AppStorage.setOrCreate('busyStatusText', '');
-      await this.handleCommonError(apiErr, 'action');
+    } finally {
+      const refresh: boolean = this.actionValid(c, token);
+      this.finishAction();
+      if (refresh && this.isDashboardActive()) {
+        await this.refreshDashboard(false);
+      }
     }
   }
 
   private async recoverPendingIfAny(): Promise<void> {
     const c: StoredCredential | null = this.cred;
     const ctx = CtxHolder.ctx;
-    if (c === null || ctx === null) {
+    if (c === null || !this.isDashboardActive() || this.actionWorking || this.credentialWorking) {
       return;
     }
-    let pending: PendingOperation | null = null;
+    this.actionWorking = true;
+    const token: number = this.actionGuard.bump();
+    this.setBusy('', '核对上次操作…');
     try {
-      pending = await PrefsStore.loadPendingOperation(ctx);
+      if (ctx === null) {
+        throw new Error('应用存储未初始化');
+      }
+      const pending: PendingOperation | null = await PrefsStore.loadPendingOperation(ctx);
+      if (!this.actionValid(c, token)) {
+        return;
+      }
+      if (pending === null) {
+        AppStorage.setOrCreate('pendingUnresolved', false);
+        return;
+      }
+      AppStorage.setOrCreate('pendingUnresolved', true);
+      if (pending.serverUrl !== c.serverUrl || pending.gatewayId !== c.gatewayId) {
+        this.setUnresolved('未决记录与当前网关不匹配，请检查配对');
+        return;
+      }
+      this.setBusy(pending.actionId, '核对上次操作…');
+      await this.runOperationPolling(c, pending, token);
     } catch (_) {
-      pending = null;
+      if (this.actionValid(c, token)) {
+        this.setUnresolved('本机未决记录读取失败，请刷新核对');
+      }
+    } finally {
+      this.finishAction();
     }
-    if (pending === null) {
-      return;
+  }
+
+  private showOperationResult(status: string, message: string): void {
+    if (status === 'succeeded') {
+      const msg: string = message.length > 0 && message !== 'state confirmed' ? message : '操作已确认';
+      this.showBanner(msg, 'success', 3000);
+    } else if (status === 'failed') {
+      this.showBanner('操作失败，请检查设备状态', 'error', 4000);
+    } else {
+      this.showBanner('网关已结束核对，但结果未知，请检查实际设备状态', 'warn', 6000);
     }
-    if (
-      pending.serverUrl !== c.serverUrl ||
-      pending.gatewayId !== c.gatewayId ||
-      Date.now() - pending.createdAtMs > MAX_PENDING_RECOVERY_AGE_MS
-    ) {
-      await this.clearPendingInPrefs();
-      return;
-    }
-    const token: number = this.guard.bump();
-    AppStorage.setOrCreate('busyActionId', pending.actionId);
-    AppStorage.setOrCreate('busyStatusText', '核对上次操作…');
-    await this.runOperationPolling(c, pending, token);
   }
 
   private async runOperationPolling(c: StoredCredential, pending: PendingOperation, token: number): Promise<void> {
+    if (!this.actionValid(c, token)) {
+      return;
+    }
+    this.setBusy(pending.actionId, '核对中…');
     try {
       const result: PollResult = await pollOperationWithRecovery(
-        (): Promise<ActionResponseData> => this.client.getOperation(
-          c.serverUrl,
-          c.deviceToken,
-          pending.requestId,
-          (): boolean => this.guard.isCurrent(token)
-        ),
+        async (): Promise<ActionResponseData> => this.verifyOperation(await this.client.getOperation(
+          c.serverUrl, c.deviceToken, pending.requestId, (): boolean => this.actionValid(c, token)
+        ), pending),
         (ms: number): Promise<void> => this.sleepCancellable(ms),
-        (): boolean => !this.guard.isCurrent(token),
+        (): boolean => !this.actionValid(c, token),
         MAX_OP_POLLS,
         OP_POLL_INTERVAL_MS
       );
-      if (result.cancelled || !this.guard.isCurrent(token)) {
+      if (result.cancelled || !this.actionValid(c, token)) {
+        return;
+      }
+      if (!result.settled) {
+        this.setUnresolved('结果未确认，已保留原请求；请刷新核对，不要重复操作');
         return;
       }
       await this.clearPendingInPrefs();
-      AppStorage.setOrCreate('busyActionId', '');
-      AppStorage.setOrCreate('busyStatusText', '');
-      if (result.status === 'succeeded') {
-        const msg: string = result.message.length > 0 && result.message !== 'state confirmed'
-          ? result.message
-          : '操作已确认';
-        this.showBanner(msg, 'success', 3000);
-      } else if (result.status === 'failed') {
-        this.showBanner('操作失败，请检查设备状态', 'error', 4000);
-      } else {
-        this.showBanner(result.message.length > 0 ? result.message : '结果未知，请刷新核对', 'warn', 4000);
+      if (this.actionValid(c, token)) {
+        this.showOperationResult(result.status, result.message);
       }
-      await this.refreshDashboard(false);
     } catch (error) {
-      if (!this.guard.isCurrent(token)) {
+      if (!this.actionValid(c, token)) {
         return;
       }
-      await this.clearPendingInPrefs();
-      AppStorage.setOrCreate('busyActionId', '');
-      AppStorage.setOrCreate('busyStatusText', '');
       const apiErr: ApiErrorInfo = toApiError(error as Object);
-      await this.handleCommonError(apiErr, 'action');
-    }
-  }
-
-  private async clearPendingInPrefs(): Promise<void> {
-    const ctx = CtxHolder.ctx;
-    if (ctx !== null) {
-      try {
-        await PrefsStore.clearPendingOperation(ctx);
-      } catch (_) {
-        // Ignore cleanup failure.
+      if (shouldClearCredentialOnError(apiErr, c)) {
+        await this.handleCommonError(apiErr, 'action');
+      } else {
+        this.setUnresolved('结果或本机记录清理未确认，请刷新核对');
       }
     }
   }
 
   private async handleCommonError(apiErr: ApiErrorInfo, scene: ErrorScene): Promise<void> {
     if (shouldClearCredentialOnError(apiErr, this.cred)) {
-      try {
-        await CredentialStore.clear();
-      } catch (_) {
-        // Proceed to pair view even if OS asset removal threw.
-      }
-      await this.clearPendingInPrefs();
-      this.clearLocalStateToPair('设备授权已失效，请重新配对');
+      await this.deleteLocalCredential('设备授权已失效，请重新配对');
       return;
     }
     if (shouldAutoRefreshOnError(apiErr)) {
@@ -607,44 +838,63 @@ export class AppController {
     this.showBanner(mapUserErrorMessage(apiErr, scene), 'error', 4500);
   }
 
-  async unpair(): Promise<UnpairOutcome> {
-    const c: StoredCredential | null = this.cred;
-    if (c === null) {
-      this.clearLocalStateToPair('');
-      return { ok: true, message: '已解除配对', remoteUnreachable: false };
-    }
-    this.guard.bump();
-    this.cancelTimersAndHttp();
+  // 删除前持久化清理标志；若删除失败，下次启动必须重新清理而非恢复旧会话。
+  private async deleteLocalCredential(notice: string): Promise<boolean> {
+    this.credentialBlocked = true;
+    this.suspendRequests();
+    AppStorage.setOrCreate('stage', 'settings');
+    const ctx = CtxHolder.ctx;
     try {
-      await this.client.unpair(c.serverUrl, c.deviceToken);
+      if (ctx === null) {
+        throw new Error('应用存储未初始化');
+      }
+      await PrefsStore.saveCredentialClearPending(ctx, true);
       await CredentialStore.clear();
       await this.clearPendingInPrefs();
-      this.clearLocalStateToPair('已解除配对');
-      return { ok: true, message: '已解除配对', remoteUnreachable: false };
-    } catch (error) {
-      const apiErr: ApiErrorInfo = toApiError(error as Object);
-      if (shouldClearCredentialOnError(apiErr, c)) {
-        await CredentialStore.clear();
-        await this.clearPendingInPrefs();
-        this.clearLocalStateToPair('远端授权已吊销，已清除本机凭据');
-        return { ok: true, message: '已解除配对', remoteUnreachable: false };
-      }
-      return {
-        ok: false,
-        message: mapUserErrorMessage(apiErr, 'unpair'),
-        remoteUnreachable: true
-      };
+      await PrefsStore.saveCredentialClearPending(ctx, false);
+      this.clearLocalStateToPair(notice);
+      return true;
+    } catch (_) {
+      this.showBanner('本机凭据或记录清理失败，请在设置中重试', 'error', 0);
+      return false;
     }
   }
 
-  async forceClearLocalCredential(): Promise<void> {
-    try {
-      await CredentialStore.clear();
-    } catch (_) {
-      // Ignore clear error.
+  async unpair(): Promise<UnpairOutcome> {
+    if (this.actionWorking || this.credentialWorking) {
+      return { ok: false, message: '正在结束前一次请求，请稍后重试', remoteUnreachable: false };
     }
-    await this.clearPendingInPrefs();
-    this.clearLocalStateToPair('已仅清除本机凭据');
+    this.credentialWorking = true;
+    this.suspendRequests();
+    const c: StoredCredential | null = this.cred;
+    try {
+      if (c !== null && !this.credentialBlocked) {
+        try {
+          await this.client.unpair(c.serverUrl, c.deviceToken);
+        } catch (error) {
+          const apiErr: ApiErrorInfo = toApiError(error as Object);
+          if (!shouldClearCredentialOnError(apiErr, c)) {
+            return { ok: false, message: mapUserErrorMessage(apiErr, 'unpair'), remoteUnreachable: true };
+          }
+        }
+      }
+      const cleared: boolean = await this.deleteLocalCredential('已解除配对');
+      return { ok: cleared, message: cleared ? '已解除配对' : '本机凭据清理失败，请重试', remoteUnreachable: !cleared };
+    } finally {
+      this.credentialWorking = false;
+    }
+  }
+
+  async forceClearLocalCredential(): Promise<boolean> {
+    if (this.actionWorking || this.credentialWorking) {
+      return false;
+    }
+    this.credentialWorking = true;
+    try {
+      return await this.deleteLocalCredential('已仅清除本机凭据');
+    } finally {
+      this.credentialWorking = false;
+    }
   }
 }
 

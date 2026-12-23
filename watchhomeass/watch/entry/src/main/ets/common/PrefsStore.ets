@@ -8,6 +8,7 @@ import { generateUuidV4 } from './CryptoRandom';
 const PREFS_NAME: string = 'watchhomeass_prefs_v1';
 const KEY_LAST_SERVER: string = 'last_server_url';
 const KEY_CLIENT_ID: string = 'client_device_id';
+const KEY_CLEAR_CREDENTIAL: string = 'credential_clear_pending';
 const KEY_PENDING_OP: string = 'pending_operation';
 
 export class PrefsStore {
@@ -42,15 +43,33 @@ export class PrefsStore {
   static async loadPendingOperation(ctx: common.Context): Promise<PendingOperation | null> {
     const prefs = await PrefsStore.open(ctx);
     const raw = await prefs.get(KEY_PENDING_OP, '') as string;
-    if (typeof raw !== 'string' || raw.length === 0) {
+    if (typeof raw !== 'string') {
+      throw new Error('未决记录类型无效');
+    }
+    if (raw.length === 0) {
       return null;
     }
-    return decodePendingOperation(raw);
+    const decoded: PendingOperation | null = decodePendingOperation(raw);
+    if (decoded === null) {
+      throw new Error('未决记录损坏，需要人工核对');
+    }
+    return decoded;
   }
 
   static async savePendingOperation(ctx: common.Context, op: PendingOperation): Promise<void> {
     const prefs = await PrefsStore.open(ctx);
     await prefs.put(KEY_PENDING_OP, JSON.stringify(op));
+    await prefs.flush();
+  }
+
+  static async loadCredentialClearPending(ctx: common.Context): Promise<boolean> {
+    const prefs = await PrefsStore.open(ctx);
+    return (await prefs.get(KEY_CLEAR_CREDENTIAL, false)) === true;
+  }
+
+  static async saveCredentialClearPending(ctx: common.Context, pending: boolean): Promise<void> {
+    const prefs = await PrefsStore.open(ctx);
+    await prefs.put(KEY_CLEAR_CREDENTIAL, pending);
     await prefs.flush();
   }
 

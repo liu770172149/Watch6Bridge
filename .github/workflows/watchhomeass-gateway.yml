@@ -36,6 +36,8 @@ jobs:
           go mod verify
           node --check cmd/watch-gateway/web/ui.js
           test -z "$(gofmt -l $(find cmd internal -name '*.go' -type f))"
+      - name: HA entity list generation regression
+        run: node tests/ui_ha_race.test.cjs
       - name: Run vet and race regression
         run: |
           set -euo pipefail

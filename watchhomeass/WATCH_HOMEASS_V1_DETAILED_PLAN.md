@@ -1,6 +1,6 @@
 # WATCH 6 腕上控制台 V1 细化实施计划
 
-> 日期：2026-12-23。状态：M0 已通过 GitHub Actions；M1（`0.1.0-4`）已通过 GitHub Actions 构建并在真实 fnOS + Lucky（公网 IPv6 HTTPS 反向代理）+ Home Assistant 环境下验证网关连通、路径隔离与实体中文下拉选择；M2（手表端 API 26 独立应用「腕上智控」`0.1.0-dev`）已通过 GitHub Actions 便携协议测试与官方 CLI 未签名 HAP 构建；待本地签名安装至 WATCH 6 开展 M3 真机验收。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
+> 日期：2026-12-23。状态：M0 已通过 GitHub Actions；M1（`0.1.0-4`）已通过 GitHub Actions 构建并在真实 fnOS + Lucky（公网 IPv6 HTTPS 反向代理）+ Home Assistant 环境下验证网关连通、路径隔离与实体中文下拉选择；M2（手表端 API 26 独立应用「腕上智控」`0.1.0-dev`）已通过 GitHub Actions 便携协议测试与官方 CLI 未签名 HAP 构建；本次 P1 修复版本为 M1 0.1.0-5 / M2 0.1.1-dev，CI 结果见末尾记录；待本地签名安装至 WATCH 6 开展 M3 真机验收。配套基线见 [WATCH_HOMEASS_V1_PLAN.md](WATCH_HOMEASS_V1_PLAN.md)。本地仅编辑、格式化和依赖锁定，不编译/执行测试。
 
 
 > **2026-12-22 最新网络修订（优先于历史 TLS 规定）**：用户明确选择 Lucky → fnOS 与 fnOS → HA 均使用内网 HTTP；WATCH 6 → Lucky 仍强制公网 HTTPS。监听与 HA HTTP 地址限明确私网 IP，直接连接来源限 Lucky 精确 IP，HTTP 回源要求单一可信 X-Forwarded-Proto=https 及有效 X-Forwarded-For。内网 HTTP 携带未加密凭据，端口 8765 不直接公开；可选后端 TLS 保留。网关本地管理员 UI 不公开到 Lucky。
@@ -375,3 +375,12 @@ FPK 0.1.0-4 为管理界面与配置体验增量升级，保持 M2 手表协议 
   - `hap` job（`158254215949`）：官方 Linux CLI `26.0.1.450` / Hvigor `6.26.22` 成功构建并通过 `unzip -tq` 校验。
   - 未签名 HAP 产物 [17622106096](https://github.com/liu770172149/Watch6Bridge/actions/runs/51234035205/artifacts/17622106096)（`WatchHomeAss-unsigned-8f5b51d68562102d8e0135002a9e20e6caada02a`，ZIP 大小 `97706` 字节，ZIP SHA-256 `bfeaaa8d975253cea6fae11fc578ec3bfb69ec015ba45168ae652aad1e23232f`，2026-12-30 11:05 UTC+8 到期），内含 `WatchHomeAss-unsigned.hap` 与 `SHA256SUMS.txt`。
   - **未验证项（转入 M3）**：尚未本地签名并安装到真实 HUAWEI WATCH 6，待真机完成配对、开关/场景/WOL 实控、圆屏交互与多网络（Wi-Fi / 蓝牙共享 / eSIM）验收及逐文件最终代码审查。
+
+### M2 / M1 P1 复查修复（0.1.1-dev / 0.1.0-5）
+
+- 基线 `a784fd0`，范围仅 watchhomeass 与独立 CI。动作和读取使用独立代际；动作在第一个 await 前占有唯一执行槽，先保存原 requestId 再发送，离开页面或后台不再发出尚未发送的 POST。取消轮询时清理定时器并唤醒等待，返回仪表盘自动核对原请求；手动刷新不抢占动作槽。
+- 中风险长按使用仪表盘快照代际；刷新、后台和切换页面取消长按，完成时检查当前卡片、风险、revision 与新鲜度，过期后必须重新确认。仅接受匹配 gatewayId/requestId/actionId 的操作响应。
+- 503/504、非 JSON、记录落盘不确定、404 与有界查询超时均保留原 ID，并阻拦新的控制请求；手动刷新或回到前台时只 GET 核对，绝不自动再次 POST。网关已持久化的终态（含失败或终态 unknown）或明确的前置拒绝才结束该记录；已过期、始终不存在的记录需要人工核对设备及授权后处理，不自动重发。正常刷新仍可查看状态。
+- 配对、随机数、Preferences 与安全存储异常反馈并释放忙状态；清理标记先持久化，清理失败保留设置页且重启时优先重试，只有 AssetStore 确认删除（或确认为不存在）及本机记录清理成功才返回配对页。
+- HA 实体拉取绑定已保存配置 hash 与请求代际；地址/Token 变化或保存开始时立即丢弃旧下拉数据，过期成功/失败响应都不能改写当前列表。
+- 新增实际 AppController、GatewayClient、PrefsStore 源码的 Node/TypeScript 平台边界模拟测试与实际管理 UI 脚本的 Node VM 竞态测试；CI 运行全部回归、官方未签名 HAP/FPK 构建。真机签名、飞牛升级和控制验收仍待 M3；新增 CI 结果以对应运行记录为准。

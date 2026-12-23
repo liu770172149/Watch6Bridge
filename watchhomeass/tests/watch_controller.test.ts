@@ -1,0 +1,228 @@
+import { AppController } from './common/AppController';
+import { hooks, prefs, resetMocks, http } from './common/PlatformMocks';
+import { CardGroup, CardItem, PendingOperation, StoredCredential } from './protocol/Models';
+
+const cred: StoredCredential = {
+  serverUrl: 'https://gateway.example.invalid', gatewayId: 'gw-test-controller',
+  deviceId: 'test-device', deviceToken: 'synthetic_token', expiresAt: 2000000000
+};
+const low: CardItem = {
+  id: 'mock_switch', type: 'ha_switch', title: 'Mock switch', icon: 'switch',
+  risk: 'low', available: true, state: 'off', subtitle: '', updatedAt: 'test'
+};
+const medium: CardItem = {
+  id: 'mock_wol', type: 'wol', title: 'Mock WOL', icon: 'power',
+  risk: 'medium', available: true, state: 'unknown', subtitle: '', updatedAt: 'test'
+};
+let revision = 1;
+let posts: string[] = [];
+let queries: string[] = [];
+let pairCalls = 0;
+let postReply: (id: string, action: string) => Promise<http.Response>;
+let queryReply: (id: string) => Promise<http.Response>;
+let passed = 0;
+const base = { schemaVersion: 1, gatewayId: cred.gatewayId, serverTime: 'test' };
+function json(responseCode: number, body: object): http.Response {
+  return { responseCode, result: JSON.stringify(body) };
+}
+function op(id: string, action = low.id, status = 'succeeded', code = 'confirmed', httpStatus = 200): http.Response {
+  return json(httpStatus, { ...base, code, operation: { requestId: id, actionId: action, status, code, message: '' } });
+}
+function expect(val: unknown, wanted: unknown, name: string): void {
+  if (val !== wanted) throw Error(name + ': expected ' + wanted + ', got ' + val);
+  passed++;
+}
+function pending(): PendingOperation | null {
+  const raw = prefs.get('pending_operation');
+  return typeof raw === 'string' ? JSON.parse(raw) as PendingOperation : null;
+}
+function deferred<T>() {
+  let resolve!: (val: T) => void;
+  const promise = new Promise<T>(r => { resolve = r; });
+  return { promise, resolve };
+}
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (check()) return;
+    await new Promise<void>(r => setTimeout(r, 2));
+  }
+  throw Error('condition did not settle');
+}
+function groups(): CardGroup[] { return AppStorage.get<CardGroup[]>('groups') ?? []; }
+async function setup(paired = true): Promise<AppController> {
+  resetMocks();
+  revision = 1; posts = []; queries = []; pairCalls = 0;
+  hooks.credential = paired ? cred : null;
+  postReply = async (id, action) => op(id, action);
+  queryReply = async id => op(id, pending()?.actionId);
+  hooks.http = async (url, opts) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/dashboard')) return json(200, { ...base, revision, staleAfterSec: 30,
+      groups: [{ id: 'mock_group', title: 'Test', items: [low, medium] }] });
+    if (path.includes('/actions/')) {
+      const id = opts.header['X-Request-Id'];
+      posts.push(id);
+      expect(pending()?.requestId, id, 'record exists before POST');
+      return await postReply(id, path.split('/').pop()!);
+    }
+    if (path.includes('/operations/')) {
+      const id = path.split('/').pop()!;
+      queries.push(id);
+      return await queryReply(id);
+    }
+    if (path.endsWith('/pair') && opts.method === http.RequestMethod.POST) {
+      pairCalls++;
+      return json(200, { ...base, deviceId: cred.deviceId, deviceToken: cred.deviceToken, expiresAt: cred.expiresAt, revision });
+    }
+    if (path.endsWith('/pair') && opts.method === http.RequestMethod.DELETE) return json(200, base);
+    throw Error('unexpected route ' + path);
+  };
+  const app = new AppController();
+  await app.bootstrap();
+  return app;
+}
+
+async function main(): Promise<void> {
+  // Concurrent taps during storage flush, then refresh cannot evict the owner.
+  let app = await setup();
+  const save = deferred<void>();
+  hooks.flush = () => save.promise;
+  const first = app.dispatchCardAction(low);
+  await until(() => pending() !== null);
+  expect(AppStorage.get('busyActionId'), low.id, 'lock before flush');
+  await app.dispatchCardAction(low);
+  expect(await app.refreshDashboard(true), false, 'manual refresh blocked during action');
+  expect(posts.length, 0, 'no POST until flush');
+  save.resolve();
+  await first;
+  expect(posts.length, 1, 'only one POST');
+  expect(pending(), null, 'terminal record cleared');
+  expect(AppStorage.get('busyActionId'), '', 'busy released');
+  app.onDestroy();
+
+  // Background during save must not send. Returning before the flush completes must recover.
+  app = await setup();
+  const delayed = deferred<void>(); hooks.flush = () => delayed.promise;
+  const second = app.dispatchCardAction(low);
+  await until(() => pending() !== null);
+  app.onBackground(); app.onForeground();
+  delayed.resolve(); await second;
+  await until(() => groups().length > 0 && AppStorage.get('dashboardStale') === false && notBusy());
+  expect(posts.length, 0, 'no background POST');
+  expect(pending(), null, 'unsent record cleaned');
+  app.onDestroy();
+
+  // Pending POST: cancel a real polling sleep by switching to settings, then recover same ID.
+  app = await setup();
+  postReply = async (id, action) => op(id, action, 'pending', 'pending', 202);
+  queryReply = async id => op(id, low.id, 'pending', 'pending');
+  const third = app.dispatchCardAction(low);
+  await until(() => queries.length === 1);
+  await new Promise<void>(r => setTimeout(r, 10));
+  const original = posts[0];
+  app.openSettings();
+  queryReply = async id => op(id);
+  app.backToDashboard();
+  await third;
+  await until(() => pending() === null && notBusy());
+  expect(posts.length, 1, 'recovery never reposts');
+  expect(queries.every(id => id === original), true, 'same requestId');
+  app.onDestroy();
+
+  // Medium requires a fresh current epoch. Neither direct dispatch nor old hold can run.
+  app = await setup();
+  const hold = app.beginCardHold(medium);
+  expect(hold >= 0, true, 'fresh hold allowed');
+  revision = 2; await app.refreshDashboard(true);
+  await app.dispatchCardAction(medium, hold);
+  await app.dispatchCardAction(medium);
+  expect(posts.length, 0, 'stale and unconfirmed hold rejected');
+  await app.dispatchCardAction(medium, app.beginCardHold(medium));
+  expect(posts.length, 1, 'new hold can run');
+  app.onDestroy();
+
+  // Proxy 504 / result persistence 503 / mismatched operation / 404 retain original record.
+  for (const response of [
+    { responseCode: 504, result: '<html>timeout</html>' },
+    json(503, { ...base, code: 'result_persistence_unknown' }),
+    op('00010203-0405-4607-8809-ffffffffffff'),
+  ]) {
+    app = await setup();
+    postReply = async () => response;
+    queryReply = async () => json(404, { ...base, code: 'not_found' });
+    await app.dispatchCardAction(low);
+    expect(posts.length, 1, 'ambiguous write not retried');
+    expect(pending()?.requestId, posts[0], 'retained unresolved ID');
+    expect(AppStorage.get('pendingUnresolved'), true, 'unresolved visible');
+    expect(notBusy(), true, 'timeout releases executing UI');
+    await app.dispatchCardAction(low);
+    expect(posts.length, 1, 'new action blocked while unresolved');
+    queryReply = async id => op(id);
+    await app.refreshDashboard(true);
+    expect(pending(), null, 'matching terminal read clears record');
+    expect(queries.every(id => id === posts[0]), true, 'only original ID queried');
+    app.onDestroy();
+  }
+
+  // Real persisted error envelope is terminal even if response has a business HTTP error.
+  app = await setup();
+  postReply = async (id, action) => op(id, action, 'failed', 'upstream_rejected', 502);
+  await app.dispatchCardAction(low);
+  expect(pending(), null, 'verified terminal failure cleared');
+  expect(queries.length, 0, 'no poll for verified terminal');
+  app.onDestroy();
+
+  // Preferences / RNG exceptions must not leak lock or issue POST.
+  app = await setup();
+  hooks.randomError = true;
+  await app.dispatchCardAction(low);
+  expect(posts.length, 0, 'RNG failure no POST');
+  expect(notBusy(), true, 'RNG failure releases lock');
+  hooks.randomError = false;
+  await app.refreshDashboard(true);
+  hooks.prefsError = true;
+  await app.dispatchCardAction(low);
+  expect(posts.length, 0, 'preferences failure no POST');
+  expect(notBusy(), true, 'preferences failure releases lock');
+  app.onDestroy();
+
+  // Pair errors are returned; interrupted asset save cannot revive credentials.
+  app = await setup(false);
+  hooks.prefsError = true;
+  expect((await app.pairWithGateway(cred.serverUrl, '123456')).length > 0, true, 'pair prefs error returned');
+  hooks.prefsError = false; hooks.randomError = true;
+  expect((await app.pairWithGateway(cred.serverUrl, '123456')).length > 0, true, 'pair RNG error returned');
+  expect(pairCalls, 0, 'no pair POST before local setup');
+  hooks.randomError = false;
+  const assetSave = deferred<void>(); hooks.assetSave = () => assetSave.promise;
+  const pair = app.pairWithGateway(cred.serverUrl, '123456');
+  await until(() => pairCalls === 1);
+  await new Promise<void>(r => setTimeout(r, 10));
+  app.onBackground(); assetSave.resolve();
+  expect((await pair).length > 0, true, 'cancelled pair reports error');
+  expect(hooks.credential, null, 'cancelled pair asset removed');
+  app.onDestroy();
+
+  // Failed secure delete must not say success, and persisted tombstone blocks restart.
+  app = await setup();
+  app.openSettings();
+  hooks.assetClearError = true;
+  expect(await app.forceClearLocalCredential(), false, 'failed clear reported');
+  expect(AppStorage.get('stage'), 'settings', 'failed clear remains settings');
+  expect(prefs.get('credential_clear_pending'), true, 'delete intent persisted');
+  app.backToDashboard();
+  expect(AppStorage.get('stage'), 'settings', 'no dashboard revival');
+  app.onDestroy();
+  const recreated = new AppController();
+  await recreated.bootstrap();
+  expect(AppStorage.get('stage'), 'settings', 'restart blocks old credential');
+  hooks.assetClearError = false;
+  expect(await recreated.forceClearLocalCredential(), true, 'retry succeeds');
+  expect(hooks.credential, null, 'asset absent');
+  expect(AppStorage.get('stage'), 'pair', 'only confirmed removal returns pair');
+  recreated.onDestroy();
+
+  console.log('Controller regression assertions passed: ' + passed);
+}
+function notBusy(): boolean { return AppStorage.get('busyActionId') === ''; }
+main().catch(err => { console.error(err); throw err; });

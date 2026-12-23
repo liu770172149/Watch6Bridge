@@ -214,10 +214,12 @@ export class GatewayClient {
       headers,
       payload
     );
-    if (res.status !== 200 && res.status !== 202) {
+    // 网关的持久化终态也可能使用 409/502/503；无完整记录的错误不能视为终态。
+    try {
+      return parseActionResponse(res.body);
+    } catch (_) {
       throw this.toHttpError(res);
     }
-    return parseActionResponse(res.body);
   }
 
   async getOperation(

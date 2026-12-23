@@ -43,7 +43,7 @@ export function isDashboardStale(fetchedAtMs: number, staleAfterSec: number, now
     return true;
   }
   const thresholdSec: number = staleAfterSec >= 10 && staleAfterSec <= 300 ? staleAfterSec : 30;
-  return nowMs - fetchedAtMs >= thresholdSec * 1000;
+  return nowMs < fetchedAtMs || nowMs - fetchedAtMs >= thresholdSec * 1000;
 }
 
 export function decideCardTap(item: CardItem, isStale: boolean, isBusy: boolean): CardActionDecision {
@@ -53,11 +53,11 @@ export function decideCardTap(item: CardItem, isStale: boolean, isBusy: boolean)
   if (!item.available) {
     return 'refresh_first';
   }
-  if (item.risk === 'medium') {
-    return 'require_hold';
-  }
   if (isStale) {
     return 'refresh_first';
+  }
+  if (item.risk === 'medium') {
+    return 'require_hold';
   }
   if (item.type === 'ha_switch' && item.state !== 'on' && item.state !== 'off') {
     return 'refresh_first';
@@ -157,16 +157,6 @@ export async function pollOperationWithRecovery(
         };
       }
       const apiErr: ApiErrorInfo | null = error as ApiErrorInfo;
-      if (apiErr !== null && typeof apiErr === 'object' && apiErr.httpStatus === 404) {
-        return {
-          settled: true,
-          cancelled: false,
-          status: 'unknown',
-          code: 'not_found',
-          message: '操作状态已过期，请刷新核对',
-          attempts: attempts
-        };
-      }
       if (apiErr !== null && typeof apiErr === 'object' && apiErr.httpStatus === 401) {
         if (error instanceof Error) {
           throw error;
@@ -177,7 +167,7 @@ export async function pollOperationWithRecovery(
     }
   }
   return {
-    settled: true,
+    settled: false,
     cancelled: false,
     status: 'unknown',
     code: 'poll_timeout',

@@ -1,0 +1,103 @@
+// Host-only boundaries. The controller, protocol, HTTP client and Preferences adapter are the real sources.
+import { StoredCredential } from '../protocol/Models';
+
+const values = new Map<string, unknown>();
+declare global {
+  var AppStorage: {
+    setOrCreate<T>(key: string, value: T): void;
+    get<T>(key: string): T | undefined;
+  };
+}
+globalThis.AppStorage = {
+  setOrCreate<T>(key: string, value: T): void { values.set(key, value); },
+  get<T>(key: string): T | undefined { return values.get(key) as T | undefined; }
+};
+
+type Value = string | boolean;
+export namespace common { export type Context = object; }
+export class CtxHolder { static ctx: common.Context | null = {}; }
+export const hilog = { warn: (..._args: unknown[]) => {} };
+export const Haptics = { tapConfirm: () => {} };
+export class NetworkMonitor {
+  start(cb: (online: boolean) => void): void { cb(true); }
+  refreshState(): void {}
+  stop(): void {}
+}
+
+export namespace http {
+  export enum RequestMethod { GET='GET', POST='POST', DELETE='DELETE' }
+  export enum HttpDataType { STRING }
+  export interface Options {
+    method: RequestMethod;
+    header: Record<string, string>;
+    extraData?: string;
+    connectTimeout: number;
+    readTimeout: number;
+    maxRedirects: number;
+    usingCache: boolean;
+    expectDataType: HttpDataType;
+  }
+  export interface Response { responseCode: number; result: string; }
+  export interface HttpRequest {
+    request(url: string, opts: Options): Promise<Response>;
+    destroy(): void;
+  }
+  export function createHttp(): HttpRequest {
+    return {
+      request: async (url, opts) => await hooks.http(url, opts),
+      // Simulate a late completion even after destroy; the controller's guard must reject it.
+      destroy: () => {}
+    };
+  }
+}
+
+export const prefs = new Map<string, Value>();
+export namespace preferences {
+  export class Preferences {
+    async get(key: string, fallback: Value): Promise<Value> { return prefs.get(key) ?? fallback; }
+    async put(key: string, val: Value): Promise<void> { prefs.set(key, val); }
+    async delete(key: string): Promise<void> { prefs.delete(key); }
+    async flush(): Promise<void> { await hooks.flush(); }
+  }
+  export async function getPreferences(_ctx: object, _name: string): Promise<Preferences> {
+    if (hooks.prefsError) throw Error('mock preferences failure');
+    return new Preferences();
+  }
+}
+
+export const hooks = {
+  http: async (_url: string, _opts: http.Options): Promise<http.Response> => { throw Error('unexpected HTTP'); },
+  flush: async (): Promise<void> => {},
+  prefsError: false,
+  randomError: false,
+  assetClearError: false,
+  assetSave: async (): Promise<void> => {},
+  credential: null as StoredCredential | null
+};
+let uuidN = 0;
+export function generateUuidV4(): string {
+  if (hooks.randomError) throw Error('mock RNG failure');
+  return '00010203-0405-4607-8809-' + (++uuidN).toString(16).padStart(12, '0');
+}
+export class CredentialStore {
+  static async load(_url?: string): Promise<StoredCredential | null> { return hooks.credential; }
+  static async save(cred: StoredCredential): Promise<void> {
+    await hooks.assetSave();
+    hooks.credential = cred;
+  }
+  static async clear(): Promise<void> {
+    if (hooks.assetClearError) throw Error('mock asset remove failure');
+    hooks.credential = null;
+  }
+}
+export function resetMocks(): void {
+  values.clear();
+  prefs.clear();
+  CtxHolder.ctx = {};
+  hooks.flush = async () => {};
+  hooks.prefsError = false;
+  hooks.randomError = false;
+  hooks.assetClearError = false;
+  hooks.assetSave = async () => {};
+  hooks.credential = null;
+}
