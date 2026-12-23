@@ -98,7 +98,15 @@ jobs:
           echo "DEVECO_CLI_HOME=$RUNNER_TEMP/deveco/command-line-tools" >> "$GITHUB_ENV"
       - name: Compile unsigned WatchHomeAss HAP
         shell: bash
-        run: bash watchhomeass/watch/ci/build-hap.sh
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/watchhomeass-hap-build.log"
+          if ! bash watchhomeass/watch/ci/build-hap.sh 2>&1 | tee "$log"; then
+            grep -E 'ERROR:|ArkTS|Compile|hvigor ERROR|SyntaxError|TypeError' "$log" | tail -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
       - name: Upload unsigned HAP and checksum
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
         with:

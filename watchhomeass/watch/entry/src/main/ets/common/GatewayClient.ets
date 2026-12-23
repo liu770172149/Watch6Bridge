@@ -110,7 +110,13 @@ export class GatewayClient {
     try {
       return await this.sendOnce(url, http.RequestMethod.GET, headers);
     } catch (error) {
-      if (!(error instanceof GatewayApiError) || !error.networkError || !isStillValid()) {
+      if (!(error instanceof GatewayApiError)) {
+        if (error instanceof Error) {
+          throw error;
+        }
+        throw new GatewayApiError(0, 'network_error', '', true, '网络请求失败');
+      }
+      if (!error.networkError || !isStillValid()) {
         throw error;
       }
       await new Promise<void>((resolve: () => void): void => {

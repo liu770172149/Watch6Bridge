@@ -55,8 +55,11 @@ export struct PairView {
       Scroll(this.scroller) {
         Column({ space: 8 }) {
           Row({ space: 6 }) {
-            Circle({ width: 7, height: 7 })
-              .fill(this.networkOnline ? '#1CC9A0' : '#EF4444')
+            Row()
+              .width(7)
+              .height(7)
+              .borderRadius(4)
+              .backgroundColor(this.networkOnline ? '#1CC9A0' : '#EF4444')
             Text('腕上智控 · 配对')
               .fontSize(15)
               .fontWeight(FontWeight.Bold)

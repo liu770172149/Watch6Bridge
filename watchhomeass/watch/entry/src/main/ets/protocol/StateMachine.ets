@@ -168,7 +168,10 @@ export async function pollOperationWithRecovery(
         };
       }
       if (apiErr !== null && typeof apiErr === 'object' && apiErr.httpStatus === 401) {
-        throw error;
+        if (error instanceof Error) {
+          throw error;
+        }
+        throw new Error('unauthorized');
       }
       // Transient network/5xx error: continue bounded polling, never re-POST.
     }

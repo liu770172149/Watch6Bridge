@@ -192,7 +192,7 @@ export struct DashboardView {
   }
 
   @Builder
-  private renderCard(item: CardItem) {
+  renderCard(item: CardItem) {
     Stack({ alignContent: Alignment.BottomStart }) {
       // Crisp embedded hold progress strip at card bottom (avoids Stack auto-height 100% quirk).
       if (this.holdingId === item.id && this.holdProgress > 0) {
@@ -277,8 +277,11 @@ export struct DashboardView {
         ListItem() {
           Column({ space: 6 }) {
             Row({ space: 6 }) {
-              Circle({ width: 7, height: 7 })
-                .fill(this.networkOnline ? '#1CC9A0' : '#EF4444')
+              Row()
+                .width(7)
+                .height(7)
+                .borderRadius(4)
+                .backgroundColor(this.networkOnline ? '#1CC9A0' : '#EF4444')
               Text(this.lastSyncText)
                 .fontSize(11)
                 .fontColor('#CBD5E1')

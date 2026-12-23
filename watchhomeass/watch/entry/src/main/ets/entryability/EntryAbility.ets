@@ -1,4 +1,5 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CtxHolder } from '../common/CtxHolder';
@@ -19,7 +20,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    windowStage.loadContent('pages/Index', (err): void => {
+    windowStage.loadContent('pages/Index', (err: BusinessError): void => {
       if (err && err.code) {
         hilog.error(DOMAIN, TAG, 'loadContent failed code=%{public}d', err.code);
         return;
