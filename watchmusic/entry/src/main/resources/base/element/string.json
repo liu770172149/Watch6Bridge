@@ -2,7 +2,7 @@
   "string": [
     {
       "name": "app_name",
-      "value": "Watch6Bridge Music"
+      "value": "腕上音乐"
     },
     {
       "name": "module_desc",
@@ -14,7 +14,7 @@
     },
     {
       "name": "EntryAbility_label",
-      "value": "Watch6Bridge Music"
+      "value": "腕上音乐"
     }
   ]
 }
