@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copyfile(test_file.parent / "controller_mocks/PlatformMocks.ts", common_dst / "PlatformMocks.ts")
     for name in ("AppController", "GatewayClient", "PrefsStore"):
         src = (common_src / (name + ".ets")).read_text(encoding="utf-8")
-        for module in ("@kit.PerformanceAnalysisKit", "@kit.NetworkKit", "@kit.ArkData", "@kit.AbilityKit",
+        for module in ("@kit.PerformanceAnalysisKit", "@kit.BasicServicesKit", "@kit.NetworkKit", "@kit.ArkData", "@kit.AbilityKit",
                        "./CtxHolder", "./CryptoRandom", "./CredentialStore", "./Haptics", "./NetworkMonitor"):
             src = src.replace("from '" + module + "'", "from './PlatformMocks'")
         (common_dst / (name + ".ts")).write_text(src, encoding="utf-8")

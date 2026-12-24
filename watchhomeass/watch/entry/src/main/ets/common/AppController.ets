@@ -112,6 +112,7 @@ export class AppController {
     AppStorage.setOrCreate('lastSyncText', '--:--:--');
     AppStorage.setOrCreate('lastLatencyMs', 0);
     AppStorage.setOrCreate('dashboardStale', true);
+    AppStorage.setOrCreate('hasSyncedOnce', false);
     AppStorage.setOrCreate('refreshing', false);
     AppStorage.setOrCreate('busyActionId', '');
     AppStorage.setOrCreate('busyStatusText', '');
@@ -204,6 +205,7 @@ export class AppController {
     AppStorage.setOrCreate('lastSyncText', '--:--:--');
     AppStorage.setOrCreate('lastLatencyMs', 0);
     AppStorage.setOrCreate('dashboardStale', true);
+    AppStorage.setOrCreate('hasSyncedOnce', false);
     AppStorage.setOrCreate('refreshing', false);
     AppStorage.setOrCreate('busyActionId', '');
     AppStorage.setOrCreate('busyStatusText', '');
@@ -368,6 +370,7 @@ export class AppController {
       if (ctx !== null) {
         await PrefsStore.saveLastServerUrl(ctx, normalized);
       }
+      await this.netMonitor.ensureRoute();
       if (!this.guard.isCurrent(token) || !this.inForeground) {
         return { ok: false, message: '连接测试已取消', latencyMs: 0 };
       }
@@ -411,6 +414,7 @@ export class AppController {
     try {
       await PrefsStore.saveLastServerUrl(ctx, normalized);
       const clientId: string = await PrefsStore.loadOrCreateClientDeviceId(ctx);
+      await this.netMonitor.ensureRoute();
       if (!this.guard.isCurrent(token) || !this.inForeground) {
         return '配对已取消，请重新开始';
       }
@@ -485,6 +489,10 @@ export class AppController {
     AppStorage.setOrCreate('refreshing', true);
     const startMs: number = Date.now();
     try {
+      await this.netMonitor.ensureRoute();
+      if (!this.guard.isCurrent(token)) {
+        return false;
+      }
       const data: DashboardData = await this.client.getDashboard(
         c.serverUrl,
         c.deviceToken,
@@ -506,6 +514,7 @@ export class AppController {
       AppStorage.setOrCreate('lastSyncText', formatLocalTime(nowMs));
       AppStorage.setOrCreate('lastLatencyMs', nowMs - startMs);
       AppStorage.setOrCreate('dashboardStale', false);
+      AppStorage.setOrCreate('hasSyncedOnce', true);
       AppStorage.setOrCreate('refreshing', false);
       this.scheduleStaleTimer();
       if (showFeedback && !hadPending && AppStorage.get<boolean>('pendingUnresolved') !== true) {
@@ -789,6 +798,10 @@ export class AppController {
         return;
       }
       this.setBusy(pending.actionId, '核对上次操作…');
+      await this.netMonitor.ensureRoute();
+      if (!this.actionValid(c, token)) {
+        return;
+      }
       await this.runOperationPolling(c, pending, token);
     } catch (_) {
       if (this.actionValid(c, token)) {
@@ -945,6 +958,7 @@ export class AppController {
     try {
       if (c !== null && !this.credentialBlocked) {
         try {
+          await this.netMonitor.ensureRoute();
           await this.client.unpair(c.serverUrl, c.deviceToken);
         } catch (error) {
           const apiErr: ApiErrorInfo = toApiError(error as Object);

@@ -324,6 +324,24 @@ async function main(): Promise<void> {
   expect(dashCalls, 1, 'cancelled read retry does not fire second GET');
   app.onDestroy();
 
+  // Direct route selection runs before dashboard sync, and initial network failure keeps hasSyncedOnce=false.
+  resetMocks();
+  hooks.credential = cred;
+  hooks.http = async () => { throw Error('offline'); };
+  app = new AppController();
+  await app.bootstrap();
+  expect(hooks.routeEnsures >= 1, true, 'ensureRoute called before initial dashboard sync');
+  expect(AppStorage.get('hasSyncedOnce'), false, 'failed initial sync keeps hasSyncedOnce false');
+  hooks.http = async (url) => {
+    if (new URL(url).pathname.endsWith('/dashboard')) {
+      return json(200, { ...base, revision: 1, staleAfterSec: 30, groups: [] });
+    }
+    throw Error('unexpected route');
+  };
+  expect(await app.refreshDashboard(true), true, 'manual refresh succeeds when route recovers');
+  expect(AppStorage.get('hasSyncedOnce'), true, 'successful sync sets hasSyncedOnce true even with empty groups');
+  app.onDestroy();
+
   console.log('Controller regression assertions passed: ' + passed);
 }
 function notBusy(): boolean { return AppStorage.get('busyActionId') === ''; }

@@ -1,3 +1,4 @@
+import { BusinessError } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
@@ -115,8 +116,9 @@ export class GatewayClient {
       });
       const text: string = typeof resp.result === 'string' ? resp.result : '';
       return { status: resp.responseCode, body: text };
-    } catch (_) {
-      hilog.warn(0x0001, TAG, 'http transport failed method=%{public}s', `${method}`);
+    } catch (error) {
+      const errCode: number = (error as BusinessError)?.code ?? 0;
+      hilog.warn(0x0001, TAG, 'http transport failed method=%{public}s code=%{public}d', `${method}`, errCode);
       throw new GatewayApiError(0, 'network_error', '', true, '网络或证书校验失败');
     } finally {
       this.removeActive(req);

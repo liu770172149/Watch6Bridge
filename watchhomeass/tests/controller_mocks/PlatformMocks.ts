@@ -15,13 +15,17 @@ globalThis.AppStorage = {
 
 type Value = string | boolean;
 export namespace common { export type Context = object; }
+export interface BusinessError { code?: number; message?: string; }
 export class CtxHolder { static ctx: common.Context | null = {}; }
-export const hilog = { warn: (..._args: unknown[]) => {} };
+export const hilog = { warn: (..._args: unknown[]) => {}, info: (..._args: unknown[]) => {} };
 export const Haptics = { tapConfirm: () => {} };
 export class NetworkMonitor {
   start(cb: (online: boolean) => void): void {
     hooks.netMonitorStarts += 1;
     cb(true);
+  }
+  async ensureRoute(): Promise<void> {
+    hooks.routeEnsures += 1;
   }
   refreshState(): void {}
   stop(): void {
@@ -80,7 +84,8 @@ export const hooks = {
   assetSave: async (): Promise<void> => {},
   credential: null as StoredCredential | null,
   netMonitorStarts: 0,
-  netMonitorStops: 0
+  netMonitorStops: 0,
+  routeEnsures: 0
 };
 let uuidN = 0;
 export function generateUuidV4(): string {
@@ -112,4 +117,5 @@ export function resetMocks(): void {
   hooks.credential = null;
   hooks.netMonitorStarts = 0;
   hooks.netMonitorStops = 0;
+  hooks.routeEnsures = 0;
 }

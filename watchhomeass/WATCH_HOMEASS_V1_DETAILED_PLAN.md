@@ -409,3 +409,14 @@ FPK 0.1.0-4 为管理界面与配置体验增量升级，保持 M2 手表协议 
 - 已验证：用户确认手表应用运行成功、网关连接成功、能读取数据。
 - 待验证：开关、场景及 WOL 的实际控制结果，断网未决处理和人工解除，刷新滚动、前后台切换与弱网/eSIM 延迟。本次结果仅覆盖运行、连接和读数据，M3 整体验收仍未完成。
 - 本地设备签名与 Profile 保存在独立构建目录，未加入仓库。
+
+### 2026-12-24 腕上智控 0.1.3-dev 真机蓝牙共存选网与桌面图标修复
+
+- **问题现象**：真机开启手机蓝牙连接时，HarmonyOS 将默认网络指向蓝牙共享通道 `wearabledistributednet`，导致手表端 `GET /watch/v1/dashboard` 快速失败（0.3–0.9 秒），且首次未同步成功时界面误显“暂无已授权设备”；另手表应用列表仅显示“腕上智控”文字而无桌面图标。
+- **修复内容**（版本升至 `0.1.3-dev` / `versionCode 4`，范围仅 `watchhomeass/watch/` 与 `watchhomeass/tests/`）：
+  - `NetworkMonitor.ets`：进程内优先绑定带 `NET_CAPABILITY_VALIDATED` 的 Wi-Fi / 蜂窝直连，双监听默认网与直连网事件，失网或无直连时主动以 `netId = 0` 解绑交回系统默认路由；`AppController.ets` 在配对、测试连接、刷新、未决恢复与解绑前等待 `ensureRoute()`。
+  - `GatewayClient.ets`：传输失败日志补充脱敏后的系统数字错误码（不记录地址、Token 或响应体）。
+  - `AppController.ets` / `DashboardView.ets`：新增 `hasSyncedOnce` 区分“尚未同步到网关状态”与“暂无已授权设备”。
+  - `AppScope` / `entry` 媒体资源：将缺少 `width/height` 的 `app_icon.svg` 替换为 256×256 PNG `app_icon.png`。
+  - `watch_controller.test.ts` 与 `PlatformMocks.ts`：补充 `ensureRoute()` 调用顺序与首次同步失败/成功 `hasSyncedOnce` 回归断言。
+- **真机与构建验证**：本地独立签名目录编译通过（`BUILD SUCCESSFUL in 20s974ms`，无新增 ArkTS 警告），签名 HAP SHA-256 `17464e4d41b95466385cb1a65cf95e209a722e6869ac5a31f370a162c6e26295`。HDC 安装启动后，用户确认**手机蓝牙开启 + 手表 Wi-Fi 条件下刷新恢复正常**，且手表应用列表**已正常显示图标**。便携测试与未签名 HAP 构建结果待本提交 GitHub Actions 验证；开关/场景/WOL 实控、弱网未决恢复与 eSIM 仍待 M3 验收。

@@ -25,6 +25,7 @@ export struct DashboardView {
   @StorageProp('groups') groups: CardGroup[] = [];
   @StorageProp('lastSyncText') lastSyncText: string = '--:--:--';
   @StorageProp('dashboardStale') dashboardStale: boolean = false;
+  @StorageProp('hasSyncedOnce') hasSyncedOnce: boolean = false;
   @StorageProp('refreshing') refreshing: boolean = false;
   @StorageProp('networkOnline') networkOnline: boolean = true;
   @StorageProp('busyActionId') busyActionId: string = '';
@@ -427,10 +428,10 @@ export struct DashboardView {
         if (this.groups.length === 0) {
           ListItem() {
             Column({ space: 6 }) {
-              Text(this.refreshing ? '正在同步网关状态…' : '暂无已授权设备')
+              Text(this.refreshing ? '正在同步网关状态…' : (this.hasSyncedOnce ? '暂无已授权设备' : '尚未同步到网关状态'))
                 .fontSize(13)
                 .fontColor('#CBD5E1')
-              Text('请在飞牛网关管理页面勾选设备并授权本手表')
+              Text(this.hasSyncedOnce ? '请在飞牛网关管理页面勾选设备并授权本手表' : '请检查网络连接后点击右上角刷新')
                 .fontSize(11)
                 .fontColor('#64748B')
                 .textAlign(TextAlign.Center)
