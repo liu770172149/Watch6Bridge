@@ -400,3 +400,12 @@ FPK 0.1.0-4 为管理界面与配置体验增量升级，保持 M2 手表协议 
   - `hap` job（`158356497252`）：官方 Linux CLI `26.0.1.450` / Hvigor `6.26.22` 完整 ArkTS 编译成功（`CompileArkTS 5s796ms`，`BUILD SUCCESSFUL in 10s147ms`，无新增编译警告）。
   - 未签名 [HAP ZIP 17633912175](https://github.com/liu770172149/Watch6Bridge/actions/runs/51265111763/artifacts/17633912175)（`WatchHomeAss-unsigned-bfb838eb0c202d8de45b7162a1d5779831571cb9`，115062 字节，ZIP SHA-256 `077ca90af4e02d24c3f4e5839a639cfd2b7c1887f7d36e574a7ac65e1d889be4`，2026-12-30 14:24 UTC+8 到期）。已实际下载校验内部 `WatchHomeAss-unsigned.hap`（383628 字节，SHA-256 `43631ea9e581e5488b52ed40bfa9d40cef3e60c5264895b072dba5ce8db3e8a1` 与 `SHA256SUMS.txt` 一致，ZIP CRC 完整，包名 `io.github.liu770172149.watchhomeass`，`versionName 0.1.2-dev` / `versionCode 3`，`wearable`，权限严格为 `INTERNET`/`GET_NETWORK_INFO`/`VIBRATE`，含 `ets/modules.abc`）。
 - **剩余待真机验收（M3）**：需本地签名并安装至 HUAWEI WATCH 6 实测配对、开关/场景/WOL 实控、断网未决锁定与人工解除、列表刷新滚动稳定性、前后台切换与弱网/eSIM 延迟。
+
+
+### 2026-12-23 WATCH 6 真机首轮连接验证
+
+源码基线 2c0712e，腕上智控 0.1.2-dev（versionCode 3）。按用户本次指示在 Windows DevEco Studio / HarmonyOS SDK 26.0.1 独立目录完成编译及设备授权签名，签名构建 BUILD SUCCESSFUL in 25s196ms。HAP SHA-256 为 0848905ecabc2a1519ed24b8f38f8fd712c31e253d87804bb105935319f145c3。HDC 确认安装成功、启动成功及版本正确。
+
+- 已验证：用户确认手表应用运行成功、网关连接成功、能读取数据。
+- 待验证：开关、场景及 WOL 的实际控制结果，断网未决处理和人工解除，刷新滚动、前后台切换与弱网/eSIM 延迟。本次结果仅覆盖运行、连接和读数据，M3 整体验收仍未完成。
+- 本地设备签名与 Profile 保存在独立构建目录，未加入仓库。
