@@ -16,11 +16,17 @@ export class NetworkMonitor {
   private boundId: number = -1;
   private lostId: number = -1;
   private pinned: boolean = false;
+  private pinningId: number = -1;
+  private active: boolean = false;
   private activeGen: number = 0;
 
   start(onChange: (online: boolean) => void): void {
     this.listener = onChange;
-    this.activeGen += 1;
+    if (!this.active) {
+      this.active = true;
+      this.activeGen += 1;
+      this.lostId = -1;
+    }
     this.refreshState();
     if (this.watchers.length === 0) {
       try {
@@ -43,8 +49,12 @@ export class NetworkMonitor {
     this.ensureRoute().catch((): void => {});
   }
 
+  private isActive(gen: number): boolean {
+    return this.active && gen === this.activeGen;
+  }
+
   private isWatcherActive(conn: connection.NetConnection): boolean {
-    return this.watchers.indexOf(conn) >= 0;
+    return this.active && this.watchers.indexOf(conn) >= 0;
   }
 
   private subscribe(conn: connection.NetConnection): void {
@@ -67,22 +77,27 @@ export class NetworkMonitor {
       if (!this.isWatcherActive(conn)) {
         return;
       }
-      this.refreshState();
+      this.ensureRoute().catch((): void => {});
     });
     conn.on('netLost', (net: connection.NetHandle): void => {
       if (!this.isWatcherActive(conn)) {
         return;
       }
-      if (net.netId > 0 && net.netId === this.boundId) {
+      if (net.netId > 0 && (net.netId === this.boundId || net.netId === this.pinningId)) {
         this.lostId = net.netId;
         this.boundId = -1;
+        this.refreshState();
         const gen: number = this.activeGen;
         this.enqueue(async (): Promise<void> => {
-          if (gen !== this.activeGen) {
+          if (!this.isActive(gen)) {
             return;
           }
-          await this.useSystemRoute(true);
-          if (gen === this.activeGen && this.boundId <= 0) {
+          // 若前一个任务已成功切到其他网络，不再清除新绑定。
+          if (this.boundId > 0 && this.boundId !== this.lostId) {
+            return;
+          }
+          await this.useSystemRoute(gen);
+          if (this.isActive(gen) && this.boundId <= 0) {
             await this.selectBest(gen);
           }
         }).catch((): void => {});
@@ -105,55 +120,81 @@ export class NetworkMonitor {
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {
-    this.binding = this.binding.then(work).catch((error: BusinessError): void => {
+    const result: Promise<void> = this.binding.then(work);
+    // 单次失败报告给当前调用者，但不阻断后续选路/解绑。
+    this.binding = result.catch((error: BusinessError): void => {
       hilog.warn(0x0001, TAG, 'route selection failed code=%{public}d', error?.code ?? 0);
     });
-    return this.binding;
+    return result;
   }
 
   ensureRoute(): Promise<void> {
     const gen: number = this.activeGen;
     return this.enqueue(async (): Promise<void> => {
-      if (gen !== this.activeGen) {
+      if (!this.isActive(gen)) {
         return;
       }
       await this.selectBest(gen);
     });
   }
 
-  private async useSystemRoute(force: boolean = false): Promise<void> {
+  private async useSystemRoute(gen: number, force: boolean = false): Promise<void> {
     this.boundId = -1;
     if (force || this.pinned) {
+      // 未确认解绑前保留绑定标记；下一次选路/退出仍会重试。
+      this.pinned = true;
       try {
         const handle: connection.NetHandle = await connection.getDefaultNet();
         handle.netId = 0;
         await connection.setAppNet(handle);
+        this.pinned = false;
         hilog.info(0x0001, TAG, 'explicit network binding cleared');
       } catch (error) {
         hilog.warn(0x0001, TAG, 'clear app net failed code=%{public}d', (error as BusinessError)?.code ?? 0);
+        if (this.isActive(gen)) {
+          this.listener(false);
+        }
+        throw new Error('网络解绑失败，请刷新重试');
       }
-      this.pinned = false;
     }
-    this.refreshState();
+    if (this.isActive(gen)) {
+      this.refreshState();
+    }
   }
 
-  private async pin(net: connection.NetHandle, label: string): Promise<void> {
+  private async pin(net: connection.NetHandle, label: string, gen: number): Promise<void> {
+    if (!this.isActive(gen)) {
+      return;
+    }
     if (net.netId <= 0 || net.netId === this.lostId) {
-      await this.useSystemRoute();
+      await this.useSystemRoute(gen);
       return;
     }
     try {
       if (!this.pinned || this.boundId !== net.netId) {
+        this.pinningId = net.netId;
         await connection.setAppNet(net);
         hilog.info(0x0001, TAG, 'bound to %{public}s', label);
       }
-      this.pinned = true;
-      this.boundId = net.netId;
-      this.listener(true);
     } catch (error) {
       hilog.warn(0x0001, TAG, 'direct binding failed code=%{public}d', (error as BusinessError)?.code ?? 0);
-      await this.useSystemRoute(true);
+      await this.useSystemRoute(gen, true);
+      return;
+    } finally {
+      this.pinningId = -1;
     }
+    // 记录实际绑定；若旧代际系统调用已开始，stop() 的串行清理会随后执行。
+    this.pinned = true;
+    if (!this.isActive(gen)) {
+      this.boundId = -1;
+      return;
+    }
+    if (net.netId === this.lostId) {
+      await this.useSystemRoute(gen);
+      return;
+    }
+    this.boundId = net.netId;
+    this.listener(true);
   }
 
   private async selectBest(gen: number): Promise<void> {
@@ -162,6 +203,9 @@ export class NetworkMonitor {
     try {
       const nets: connection.NetHandle[] = await connection.getAllNets();
       for (let i: number = 0; i < nets.length; i++) {
+        if (!this.isActive(gen)) {
+          return;
+        }
         const net: connection.NetHandle = nets[i];
         if (net.netId <= 0 || net.netId === this.lostId) {
           continue;
@@ -184,21 +228,25 @@ export class NetworkMonitor {
     } catch (error) {
       hilog.warn(0x0001, TAG, 'net enumeration failed code=%{public}d', (error as BusinessError)?.code ?? 0);
     }
-    if (gen !== this.activeGen) {
+    if (!this.isActive(gen)) {
       return;
     }
     if (wifiOk !== null) {
-      await this.pin(wifiOk, 'Wi-Fi');
+      await this.pin(wifiOk, 'Wi-Fi', gen);
     } else if (cellOk !== null) {
-      await this.pin(cellOk, '蜂窝');
+      await this.pin(cellOk, '蜂窝', gen);
     } else {
-      await this.useSystemRoute();
+      await this.useSystemRoute(gen);
     }
   }
 
   refreshState(): void {
-    if (this.pinned && this.boundId > 0 && this.boundId !== this.lostId) {
-      this.listener(true);
+    if (!this.active) {
+      return;
+    }
+    const gen: number = this.activeGen;
+    if (this.pinned) {
+      this.listener(this.boundId > 0 && this.boundId !== this.lostId);
       return;
     }
     try {
@@ -206,15 +254,21 @@ export class NetworkMonitor {
       this.listener(online);
     } catch (_) {
       connection.getDefaultNet().then((net: connection.NetHandle): void => {
-        this.listener(net !== undefined && net.netId > 0);
+        if (this.isActive(gen)) {
+          this.listener(net !== undefined && net.netId > 0);
+        }
       }).catch((): void => {
-        this.listener(false);
+        if (this.isActive(gen)) {
+          this.listener(false);
+        }
       });
     }
   }
 
   stop(): void {
+    this.active = false;
     this.activeGen += 1;
+    this.boundId = -1;
     const old: connection.NetConnection[] = this.watchers;
     this.watchers = [];
     for (let i: number = 0; i < old.length; i++) {
@@ -224,5 +278,10 @@ export class NetworkMonitor {
         // Ignore cleanup errors.
       }
     }
+    // 与所有选路串行：即使 setAppNet 在 stop 后才返回，也会随后解绑。
+    const gen: number = this.activeGen;
+    this.enqueue(async (): Promise<void> => {
+      await this.useSystemRoute(gen);
+    }).catch((): void => {});
   }
 }

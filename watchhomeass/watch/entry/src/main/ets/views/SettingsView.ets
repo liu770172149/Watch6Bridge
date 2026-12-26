@@ -221,7 +221,7 @@ export struct SettingsView {
               })
           }
 
-          Text('腕上智控 0.1.2-dev')
+          Text('腕上智控 0.1.4-dev')
             .fontSize(10)
             .fontColor('#64748B')
             .margin({ top: 2 })

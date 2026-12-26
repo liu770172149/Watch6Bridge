@@ -696,6 +696,16 @@ export class AppController {
       };
       await PrefsStore.savePendingOperation(ctx, pending);
       AppStorage.setOrCreate('pendingUnresolved', true);
+      try {
+        await this.netMonitor.ensureRoute();
+      } catch (_) {
+        // 尚未发送 POST；选路失败不能生成远端未决操作。
+        await this.clearPendingInPrefs();
+        if (this.actionValid(c, token)) {
+          this.showBanner('网络选路失败，未发送操作，请刷新后重试', 'warn', 4000);
+        }
+        return;
+      }
       if (!this.actionValid(c, token) || revision !== this.revision || epoch !== this.dashboardEpoch ||
         !this.freshCard(selected)) {
         await this.clearPendingInPrefs(); // 明确尚未 POST，才允许删除。
@@ -798,7 +808,14 @@ export class AppController {
         return;
       }
       this.setBusy(pending.actionId, '核对上次操作…');
-      await this.netMonitor.ensureRoute();
+      try {
+        await this.netMonitor.ensureRoute();
+      } catch (_) {
+        if (this.actionValid(c, token)) {
+          this.setUnresolved('网络选路失败，已保留原请求，请刷新核对');
+        }
+        return;
+      }
       if (!this.actionValid(c, token)) {
         return;
       }
@@ -954,11 +971,15 @@ export class AppController {
     }
     this.credentialWorking = true;
     this.suspendRequests();
+    const token: number = this.guard.current();
     const c: StoredCredential | null = this.cred;
     try {
       if (c !== null && !this.credentialBlocked) {
         try {
           await this.netMonitor.ensureRoute();
+          if (!this.inForeground || !this.guard.isCurrent(token) || this.cred !== c) {
+            return { ok: false, message: '已取消解除配对，请回到前台重试', remoteUnreachable: false };
+          }
           await this.client.unpair(c.serverUrl, c.deviceToken);
         } catch (error) {
           const apiErr: ApiErrorInfo = toApiError(error as Object);
