@@ -11,6 +11,9 @@ export class NetBinder {
   private static lastServer: string = '';
   private static lastCellular: connection.NetHandle | null = null;
   private static boundId: number = -1;
+  private static capabilityTimer: number = -1;
+  private static failedWifi: number = -1;
+  private static avoidUntil: number = 0;
   private static refreshQueued: boolean = false;
   private static generation: number = 0;
   private static stopped: boolean = false;
@@ -68,6 +71,14 @@ export class NetBinder {
       NetBinder.boundId !== NetBinder.lostId) { NetBinder.onAvailable(); }
   }
 
+  private static active(gen: number): boolean {
+    return gen === NetBinder.generation && !NetBinder.stopped;
+  }
+
+  private static cooling(id: number): boolean {
+    return id === NetBinder.failedWifi && Date.now() < NetBinder.avoidUntil;
+  }
+
   private static refresh(conn: connection.NetConnection): void {
     if (NetBinder.refreshQueued) { return; }
     NetBinder.refreshQueued = true;
@@ -85,7 +96,12 @@ export class NetBinder {
     });
     conn.on('netCapabilitiesChange', (_info: connection.NetCapabilityInfo): void => {
       if (!NetBinder.activeWatcher(conn)) { return; }
-      NetBinder.refresh(conn);
+      // 固定窗口合并能力变化，持续抖动也不会无限推迟恢复。
+      if (NetBinder.capabilityTimer >= 0) { return; }
+      NetBinder.capabilityTimer = setTimeout((): void => {
+        NetBinder.capabilityTimer = -1;
+        if (NetBinder.activeWatcher(conn)) { NetBinder.refresh(conn); }
+      }, 250);
     });
     conn.on('netLost', (net: connection.NetHandle): void => {
       if (!NetBinder.activeWatcher(conn) || net.netId === NetBinder.lostId ||
@@ -97,7 +113,7 @@ export class NetBinder {
         if (!NetBinder.activeWatcher(conn) || NetBinder.boundId > 0) { return; }
         // Binding to a returned default handle is still a pin; explicitly release the old one first.
         await NetBinder.useSystemRoute();
-        if (NetBinder.boundId <= 0) { await NetBinder.selectBest(); }
+        if (NetBinder.activeWatcher(conn) && NetBinder.boundId <= 0) { await NetBinder.selectBest(); }
       }).then((): void => { NetBinder.signalAvailable(conn); }).catch((): void => {});
     });
     NetBinder.watchers.push(conn);
@@ -115,6 +131,11 @@ export class NetBinder {
   }
 
   static unwatch(): void {
+    if (NetBinder.capabilityTimer >= 0) {
+      clearTimeout(NetBinder.capabilityTimer);
+      NetBinder.capabilityTimer = -1;
+    }
+    NetBinder.failedWifi = -1;
     NetBinder.stopped = true;
     NetBinder.generation++;
     NetBinder.refreshQueued = false;
@@ -146,6 +167,7 @@ export class NetBinder {
     const result: Promise<void> = NetBinder.binding.then(async (): Promise<void> => {
       if (NetBinder.stopped || gen !== NetBinder.generation) { throw new Error('网络任务已结束'); }
       await work();
+      if (!NetBinder.active(gen)) { throw new Error('网络任务已结束'); }
     });
     NetBinder.binding = result.catch((error: BusinessError): void => {
       if (gen !== NetBinder.generation || NetBinder.stopped) { return; }
@@ -157,9 +179,12 @@ export class NetBinder {
   }
 
   static bindBest(serverUrl?: string): Promise<void> {
-    if (!NetBinder.stopped && NetBinder.watchers.length === 1) { NetBinder.watchMissing(); }
+    if (!NetBinder.stopped && NetBinder.watchers.length < 2) { NetBinder.watchMissing(); }
     return NetBinder.enqueue(async (): Promise<void> => {
-      if (serverUrl !== undefined) { NetBinder.lastServer = serverUrl; }
+      if (serverUrl !== undefined && serverUrl !== NetBinder.lastServer) {
+        NetBinder.failedWifi = -1;
+        NetBinder.lastServer = serverUrl;
+      }
       await NetBinder.selectBest();
     });
   }
@@ -175,14 +200,18 @@ export class NetBinder {
   }
 
   private static async useSystemRoute(force: boolean = false): Promise<void> {
+    const gen: number = NetBinder.generation;
     NetBinder.boundId = -1;
     NetBinder.bound = '无网络';
     if (force || NetBinder.pinned) {
       await NetBinder.clearPin();
     }
+    if (!NetBinder.active(gen)) { return; }
     const route: connection.NetHandle = await connection.getDefaultNet();
+    if (!NetBinder.active(gen) || (route !== undefined && NetBinder.cooling(route.netId))) { return; }
     if (route !== undefined && route.netId > 0 && route.netId !== NetBinder.lostId) {
       const caps = await connection.getNetCapabilities(route);
+      if (!NetBinder.active(gen) || route.netId === NetBinder.lostId) { return; }
       const bluetooth = caps.bearerTypes.indexOf(connection.NetBearType.BEARER_BLUETOOTH) >= 0;
       const wifi = caps.bearerTypes.indexOf(connection.NetBearType.BEARER_WIFI) >= 0;
       const valid = (caps.networkCap ?? []).indexOf(connection.NetCap.NET_CAPABILITY_VALIDATED) >= 0;
@@ -195,6 +224,7 @@ export class NetBinder {
   }
 
   private static async pin(net: connection.NetHandle, label: string): Promise<void> {
+    const gen: number = NetBinder.generation;
     if (net.netId <= 0 || net.netId === NetBinder.lostId) {
       await NetBinder.useSystemRoute();
       return;
@@ -207,13 +237,14 @@ export class NetBinder {
     } catch (error) {
       const code: number = (error as BusinessError).code ?? 0;
       hilog.warn(0x0001, TAG, 'direct binding failed code=%{public}d', code);
-      await NetBinder.useSystemRoute(true);
+      if (NetBinder.active(gen)) { await NetBinder.useSystemRoute(true); }
+      else { await NetBinder.clearPin(); }
       return;
     } finally {
       NetBinder.pinningId = -1;
     }
     NetBinder.pinned = true;
-    if (NetBinder.stopped || net.netId === NetBinder.lostId) {
+    if (!NetBinder.active(gen) || net.netId === NetBinder.lostId) {
       NetBinder.boundId = -1;
       await NetBinder.clearPin();
       return;
@@ -224,13 +255,15 @@ export class NetBinder {
   }
 
   private static async selectBest(): Promise<void> {
+    const gen: number = NetBinder.generation;
     const lan: boolean = NetBinder.isLanHost(NetBinder.lastServer);
     let wifiOk: connection.NetHandle | null = null;
     let wifiOther: connection.NetHandle | null = null;
     let cellOk: connection.NetHandle | null = null;
     try {
       for (const net of await connection.getAllNets()) {
-        if (net.netId <= 0 || net.netId === NetBinder.lostId) { continue; }
+        if (!NetBinder.active(gen)) { return; }
+        if (net.netId <= 0 || net.netId === NetBinder.lostId || (!lan && NetBinder.cooling(net.netId))) { continue; }
         try {
           const caps = await connection.getNetCapabilities(net);
           const valid = (caps.networkCap ?? []).indexOf(connection.NetCap.NET_CAPABILITY_VALIDATED) >= 0;
@@ -248,7 +281,7 @@ export class NetBinder {
     } catch (error) {
       hilog.warn(0x0001, TAG, 'network enumeration failed code=%{public}d', (error as BusinessError).code ?? 0);
     }
-    if (NetBinder.stopped) { return; }
+    if (!NetBinder.active(gen)) { return; }
     NetBinder.lastCellular = cellOk;
     const wifi: connection.NetHandle | null = wifiOk ?? (lan ? wifiOther : null);
     if (wifi !== null) { await NetBinder.pin(wifi, 'Wi-Fi'); }
@@ -298,6 +331,10 @@ export class NetBinder {
     if (NetBinder.isLanHost(serverUrl)) { return NetBinder.bindBest(serverUrl); }
     return NetBinder.enqueue(async (): Promise<void> => {
       NetBinder.lastServer = serverUrl;
+      if (NetBinder.bound.startsWith('Wi-Fi') && NetBinder.boundId > 0) {
+        NetBinder.failedWifi = NetBinder.boundId;
+        NetBinder.avoidUntil = Date.now() + 30000;
+      }
       if (NetBinder.bound.startsWith('Wi-Fi') && NetBinder.lastCellular !== null &&
         NetBinder.lastCellular.netId !== NetBinder.lostId) {
         await NetBinder.pin(NetBinder.lastCellular, '蜂窝');

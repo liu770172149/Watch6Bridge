@@ -100,6 +100,26 @@ async function main(): Promise<void> {
   expect(AppStorage.get('busyActionId'), '', 'busy released');
   app.onDestroy();
 
+  for (const background of [false, true]) {
+    app = await setup();
+    const gate = deferred<void>();
+    let queued = false;
+    hooks.beforeRequest = () => { queued = true; return gate.promise; };
+    const action = app.dispatchCardAction(medium, app.beginCardHold(medium));
+    await until(() => queued);
+    const clock = Date.now;
+    if (background) app.onBackground();
+    else Date.now = () => clock() + 60000;
+    try {
+      gate.resolve();
+      await action;
+    } finally { Date.now = clock; }
+    expect(posts.length, 0, 'expired or cancelled queued POST never sent');
+    expect(pending(), null, 'unsent POST leaves no recovery record');
+    expect(queries.length, 0, 'unsent POST never polled');
+    app.onDestroy();
+  }
+
   // Background during save must not send. Returning before the flush completes must recover.
   app = await setup();
   const delayed = deferred<void>(); hooks.flush = () => delayed.promise;

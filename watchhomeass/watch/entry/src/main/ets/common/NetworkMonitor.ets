@@ -15,8 +15,7 @@ export class NetworkMonitor {
   private directWatch: connection.NetConnection | null = null;
   private pending: Promise<void> | null = null;
   private stateVersion: number = 0;
-  private failedId: number = -1;
-  private retryAfter: number = 0;
+  private failedUntil: Map<number, number> = new Map<number, number>();
   private listener: (online: boolean) => void = (): void => {};
   private binding: Promise<void> = Promise.resolve();
   private boundId: number = -1;
@@ -169,9 +168,27 @@ export class NetworkMonitor {
   // 系统验证通过不代表该线路能访问网关。仅在读取传输失败后暂避当前直连。
   avoidFailedRoute(): void {
     if (this.pinned && this.boundId > 0) {
-      this.failedId = this.boundId;
-      this.retryAfter = Date.now() + 30000;
+      const now: number = Date.now();
+      this.failedUntil.forEach((until: number, id: number): void => {
+        if (until <= now) { this.failedUntil.delete(id); }
+      });
+      this.failedUntil.set(this.boundId, now + 30000);
     }
+  }
+
+  // 只限制自动重试。系统默认仍可能指向刚才失败的直连，手动刷新仍可发起首次请求。
+  async onFailedRoute(): Promise<boolean> {
+    if (this.failedUntil.size === 0) { return false; }
+    let id: number = this.boundId;
+    if (!this.pinned) {
+      try {
+        const net: connection.NetHandle = await connection.getDefaultNet();
+        id = net.netId;
+      } catch (_) {
+        return false;
+      }
+    }
+    return (this.failedUntil.get(id) ?? 0) > Date.now();
   }
 
   private async useSystemRoute(gen: number, force: boolean = false): Promise<void> {
@@ -245,7 +262,7 @@ export class NetworkMonitor {
         }
         const net: connection.NetHandle = nets[i];
         if (net.netId <= 0 || net.netId === this.lostId ||
-          (net.netId === this.failedId && Date.now() < this.retryAfter)) {
+          (this.failedUntil.get(net.netId) ?? 0) > Date.now()) {
           continue;
         }
         try {

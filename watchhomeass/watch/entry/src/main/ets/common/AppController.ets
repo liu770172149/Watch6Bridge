@@ -671,6 +671,7 @@ export class AppController {
     this.setBusy(item.id, '准备执行…');
     let pending: PendingOperation | null = null;
     let sent: boolean = false;
+    let expired: boolean = false;
     let checkedEmpty: boolean = false;
     try {
       const ctx = CtxHolder.ctx;
@@ -713,11 +714,19 @@ export class AppController {
         }
         return;
       }
-      this.setBusy(item.id, '执行中…');
-      Haptics.tapConfirm();
-      sent = true;
       const resp: ActionResponseData = this.verifyOperation(await this.client.executeAction(
-        c.serverUrl, c.deviceToken, selected, revision, pending.requestId
+        c.serverUrl, c.deviceToken, selected, revision, pending.requestId, (): boolean => {
+          // 排队期间可能切网或跨过卡片有效期。以下检查到发起 POST 之间不能 await。
+          if (!this.actionValid(c, token) || revision !== this.revision || epoch !== this.dashboardEpoch ||
+            !selected.available || !this.freshCard(selected)) {
+            expired = true;
+            return false;
+          }
+          this.setBusy(item.id, '执行中…');
+          Haptics.tapConfirm();
+          sent = true;
+          return true;
+        }
       ), pending);
       if (!this.actionValid(c, token)) {
         return;
@@ -749,7 +758,7 @@ export class AppController {
             if (pending !== null) {
               await this.clearPendingInPrefs();
             }
-            this.showBanner('本机存储或随机数异常，未发送操作，请重试', 'error', 5000);
+            this.showBanner(expired ? '状态已变化，未发送操作，请刷新后重新确认' : '操作准备失败，未发送操作，请重试', 'error', 5000);
           } catch (_) {
             this.setUnresolved('本机记录清理失败，未发送操作，请刷新核对');
           }

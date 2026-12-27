@@ -101,6 +101,21 @@ async function test() {
   full = false;
   await new Promise(r => setTimeout(r, 250));
   assert.deepEqual(received, [1]);
+  let active = false, waits = 0, result = -1;
+  const stalled = new mod.AudioRangeLoader({ url, headers: { Cookie: 'id=fixture' } }, () => active);
+  const blocked = stalled.open({ url, respondHeader() {}, respondData() { return -3; },
+    finishLoading(i, code) { result = code; } });
+  // Simulate prolonged pause, then continuous backpressure while playback is wanted.
+  stalled.handles.get(blocked).waitForSpace = async () => {
+    if (++waits === 100) active = true;
+    if (waits > 200) throw Error('no timeout');
+  };
+  stalled.read(blocked, 0, 2);
+  await reply(pending.shift(), 0, 2);
+  assert(waits >= 159 && waits < 200);
+  assert.equal(result, 2);
+  assert.match(stalled.failure, /持续满/);
+  stalled.dispose();
   console.log('AudioRangeLoader mock regression tests passed, including buffer-full resume and cancellation');
 }
 test().catch(e => { console.error(e); process.exitCode = 1; });

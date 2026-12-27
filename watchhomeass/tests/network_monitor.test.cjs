@@ -40,6 +40,15 @@ new Function('exports', 'connection', 'hilog', fs.readFileSync('monitor.js', 'ut
   finish();
   await Promise.all([http, change]);
   assert.deepEqual(events, [11, 12]);
+  assert.equal(await monitor.onFailedRoute(), false);
+  monitor.avoidFailedRoute();
+  connection.getDefaultNet = async () => ({ netId: 11 });
+  await monitor.ensureRoute();
+  assert.equal(await monitor.onFailedRoute(), true);
+  connection.getDefaultNet = async () => ({ netId: 12 });
+  assert.equal(await monitor.onFailedRoute(), true);
+  connection.getDefaultNet = async () => ({ netId: 8 });
+  assert.equal(await monitor.onFailedRoute(), false);
   const queued = monitor.runRequest(async () => events.push('unexpected'));
   connection.getDefaultNet = async () => ({ netId: 8 });
   monitor.stop();

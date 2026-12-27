@@ -108,21 +108,28 @@ export class GatewayClient {
     url: string,
     method: http.RequestMethod,
     headers: Record<string, string>,
-    body?: string
+    body?: string,
+    beforeSend?: () => boolean,
+    retry: boolean = false
   ): Promise<RawHttpResult> {
     const generation: number = this.generation;
     return this.monitor.runRequest<RawHttpResult>(async (): Promise<RawHttpResult> => {
+      if (retry && await this.monitor.onFailedRoute()) {
+        throw new GatewayApiError(0, 'network_error', '', true, '暂无其他可用线路');
+      }
       if (generation !== this.generation) { throw new Error('请求已取消'); }
-      return await this.transport(url, method, headers, body);
+      return await this.transport(url, method, headers, body, beforeSend);
     });
   }
 
   private async transport(
-    url: string, method: http.RequestMethod, headers: Record<string, string>, body?: string
+    url: string, method: http.RequestMethod, headers: Record<string, string>, body?: string,
+    beforeSend?: () => boolean
   ): Promise<RawHttpResult> {
     const req: http.HttpRequest = http.createHttp();
     this.active.push(req);
     try {
+      if (beforeSend !== undefined && !beforeSend()) { throw new Error('操作已过期'); }
       const resp = await req.request(url, {
         method: method,
         header: headers,
@@ -174,7 +181,7 @@ export class GatewayClient {
       if (!isStillValid()) {
         throw error;
       }
-      return await this.sendOnce(url, http.RequestMethod.GET, headers);
+      return await this.sendOnce(url, http.RequestMethod.GET, headers, undefined, undefined, true);
     }
   }
 
@@ -240,7 +247,8 @@ export class GatewayClient {
     token: string,
     item: CardItem,
     revision: number,
-    requestId: string
+    requestId: string,
+    beforeSend: () => boolean
   ): Promise<ActionResponseData> {
     if (!isUuidV4(requestId)) {
       throw new GatewayApiError(400, 'invalid_request_id', '', false, '请求标识无效');
@@ -258,7 +266,8 @@ export class GatewayClient {
       `${base}/watch/v1/actions/${encodeURIComponent(item.id)}`,
       http.RequestMethod.POST,
       headers,
-      payload
+      payload,
+      beforeSend
     );
     // 网关的持久化终态也可能使用 409/502/503；无完整记录的错误不能视为终态。
     // 代理 504 或其他非网关协议状态即使带 JSON 也必须重新核对。

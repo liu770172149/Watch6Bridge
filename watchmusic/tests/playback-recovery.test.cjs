@@ -37,7 +37,7 @@ function setup(opts = {}) {
       createAVPlayer: async () => {
         const player = {
           handlers: {}, on(name, cb) { this.handlers[name] = cb; },
-          async release() {}, async setMediaSource() {}, async pause() {}, async play() { calls.push(['play']); }
+          async release() {}, async setMediaSource() { if (opts.init) await opts.init(NetBinder); }, async pause() {}, async play() { calls.push(['play']); }
         };
         players.push(player);
         return player;
@@ -146,7 +146,25 @@ async function playing() {
   const wifi = 101, bt = 102;
   const publicServer = 'https://music.example.test';
   const lanServer = 'https://192.168.1.20:5001';
-  function routes() {
+  for (const pause of [false, true]) {
+    let first = true;
+    const { model, NetBinder, streams } = setup({ init(net) {
+      if (!first) return;
+      first = false;
+      net.onLost();
+      throw Error('offline during init');
+    } });
+    model.requestPlay(fixture, 0, 4200);
+    await model.chain;
+    assert.equal(model.intent.wantsPlayback(), true);
+    assert.match(model.errorMsg, /网络断开/);
+    if (pause) model.pauseOnly();
+    NetBinder.onAvailable();
+    await model.chain;
+    assert.equal(streams.length, pause ? 1 : 2);
+    if (!pause) assert.equal(model.positionMs, 4200);
+  }
+  function routes(failRegistrations = 0) {
     const events = [], handlers = {}, systemHandlers = {};
     const cfg = { fallback: bt, nets: [wifi, bt], wifiValidated: true, refuseWifi: false };
     const connection = {
@@ -166,7 +184,7 @@ async function playing() {
       createNetConnection: spec => {
         if (spec) { assert.deepEqual(spec.netCapabilities.bearerTypes, [1, 0]); }
         const callbacks = spec ? handlers : systemHandlers;
-        return { on: (name, f) => { callbacks[name] = f; }, register() {} };
+        return { on: (name, f) => { callbacks[name] = f; }, register(cb) { if (failRegistrations-- > 0) cb({ code: 1 }); } };
       }
     };
     const { NetBinder } = load('NetBinder', 'NetBinder', { hilog, connection });
@@ -178,7 +196,7 @@ async function playing() {
   {
     const { NetBinder, events, cfg } = routes();
     cfg.duringPin = () => NetBinder.unwatch();
-    await NetBinder.bindBest(publicServer);
+    await assert.rejects(NetBinder.bindBest(publicServer), /网络任务已结束/);
     await NetBinder.binding;
     assert.deepEqual(events, [wifi, 0]);
     assert.equal(NetBinder.currentText(), '未绑定');
@@ -197,8 +215,35 @@ async function playing() {
     cfg.wifiValidated = true;
     handlers.netCapabilitiesChange({});
     handlers.netCapabilitiesChange({});
-    await drain();
+    await new Promise(resolve => setTimeout(resolve, 300));
     assert.deepEqual(events, [wifi, 'available']);
+  }
+  {
+    const { NetBinder } = routes(2);
+    assert.equal(NetBinder.watchers.length, 0);
+    await NetBinder.bindBest(publicServer);
+    assert.equal(NetBinder.watchers.length, 2);
+  }
+  {
+    const { NetBinder, handlers, events } = routes();
+    await NetBinder.bindBest(publicServer);
+    await NetBinder.bindFallback(publicServer);
+    handlers.netCapabilitiesChange({});
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await NetBinder.bindBest(publicServer);
+    assert.equal(NetBinder.currentText(), '系统默认（蓝牙）');
+    assert.deepEqual(events, [wifi, 0, 'available']);
+    NetBinder.avoidUntil = Date.now() - 1;
+    await NetBinder.bindBest(publicServer);
+    assert.equal(NetBinder.currentText(), 'Wi-Fi');
+  }
+  {
+    const { NetBinder, events, cfg } = routes();
+    cfg.duringPin = () => { NetBinder.unwatch(); NetBinder.watch(); };
+    await assert.rejects(NetBinder.bindBest(publicServer), /网络任务已结束/);
+    await NetBinder.binding;
+    assert.deepEqual(events, [wifi, 0]);
+    assert.equal(NetBinder.currentText(), '未绑定');
   }
   // The network list may still advertise the just-lost Wi-Fi. Explicit unbind precedes resuming via BT.
   {
@@ -480,5 +525,5 @@ async function playing() {
     assert.equal(model.currentOccurrence, 'as:occ:2:mix');
     assert.equal(model.positionMs, 1234);
   }
-  console.log('Passed 28 playback, pagination, sleep and route scenarios with mocked HarmonyOS APIs');
+  console.log('Passed 33 playback, pagination, sleep and route scenarios with mocked HarmonyOS APIs');
 })().catch(error => { console.error(error); process.exitCode = 1; });

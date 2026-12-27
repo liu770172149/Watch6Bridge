@@ -27,7 +27,11 @@ export class NetworkMonitor {
   async ensureRoute(): Promise<void> {
     hooks.routeEnsures += 1;
   }
-  runRequest<T>(work: () => Promise<T>): Promise<T> { return work(); }
+  async runRequest<T>(work: () => Promise<T>): Promise<T> {
+    if (hooks.beforeRequest) await hooks.beforeRequest();
+    return work();
+  }
+  async onFailedRoute(): Promise<boolean> { return false; }
   avoidFailedRoute(): void {}
   refreshState(): void {}
   stop(): void {
@@ -87,6 +91,7 @@ export const hooks = {
   credential: null as StoredCredential | null,
   netMonitorStarts: 0,
   netMonitorStops: 0,
+  beforeRequest: null as null | (() => Promise<void>),
   routeEnsures: 0
 };
 let uuidN = 0;
@@ -107,6 +112,7 @@ export class CredentialStore {
   }
 }
 export function resetMocks(): void {
+  hooks.beforeRequest = null;
   values.clear();
   prefs.clear();
   CtxHolder.ctx = {};

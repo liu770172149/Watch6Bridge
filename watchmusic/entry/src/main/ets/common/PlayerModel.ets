@@ -135,8 +135,11 @@ export class PlayerModel {
       if (this.intent.current(epoch)) {
         this.isPlaying = false;
         this.errored = true;
-        this.errorMsg = '播放初始化失败';
-        this.intent.pause();
+        // 起流时断网可同时触发 onLost 和 setMediaSource 拒绝，保留断点及恢复意图。
+        if (!this.netLostFlag && this.retryTimer < 0 && this.intent.wantsPlayback()) {
+          this.errorMsg = '播放初始化失败';
+          this.intent.pause();
+        }
         await this.releasePlayer();
         SessionService.stop();
       }
@@ -374,7 +377,8 @@ export class PlayerModel {
     const ranged = source === 'audio_station' && req.url.includes('method=stream&');
     const src: media.MediaSource = media.createMediaSourceWithUrl(req.url, ranged ? {} : req.headers);
     if (ranged) {
-      this.loader = new AudioRangeLoader(req);
+      this.loader = new AudioRangeLoader(req, (): boolean =>
+        this.intent.mayPlay(epoch) && this.avPlayer === p && this.playerState !== 'paused');
       src.setMediaResourceLoaderDelegate(this.loader);
     }
     /** 挂接网络断开/恢复回调：断网暂停并提示，恢复后自动续播当前曲目 */

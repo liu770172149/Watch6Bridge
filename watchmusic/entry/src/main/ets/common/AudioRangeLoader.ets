@@ -58,7 +58,12 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
       ' idleMs=' + (Date.now() - this.lastActivity);
   }
 
-  constructor(source: StreamRequest) { this.source = source; }
+  private canTimeout: () => boolean;
+
+  constructor(source: StreamRequest, canTimeout: () => boolean = (): boolean => true) {
+    this.source = source;
+    this.canTimeout = canTimeout;
+  }
 
   open: media.SourceOpenCallback = (request: media.MediaSourceLoadingRequest): number => {
     if (this.closed || this.handles.size >= 6 || request.url !== this.source.url) { return -1; }
@@ -150,6 +155,7 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
       let sent = 0;
       let remaining: ArrayBuffer = data;
       let delay: number = 200;
+      let fullMs: number = 0;
       while (sent < data.byteLength) {
         if (h.generation !== gen) { return; }
         const count = h.request.respondData(id, pos, remaining);
@@ -162,7 +168,15 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
           if (this.blocked === 1) {
             hilog.info(0x0001, 'Watch6Bridge', 'range waiting for buffer');
           }
+          // 只累计连续主动播放时的等待，暂停或断网不消耗超时预算。
+          if (!this.canTimeout()) { fullMs = 0; }
+          if (fullMs >= 60000) {
+            this.failure = '播放缓冲区持续满，请重试';
+            throw new Error('Media buffer timeout');
+          }
           await h.waitForSpace(delay);
+          if (h.generation !== gen) { return; }
+          fullMs = this.canTimeout() ? fullMs + delay : 0;
           delay = Math.min(1000, delay * 2);
           continue;
         }
@@ -173,6 +187,7 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
         }
         this.bytes += count;
         sent += count;
+        fullMs = 0;
         delay = 200;
         if (sent < data.byteLength) { remaining = data.slice(sent); }
         pos += count;
