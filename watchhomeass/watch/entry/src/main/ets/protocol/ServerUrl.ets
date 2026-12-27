@@ -49,13 +49,15 @@ function isValidIpv6Literal(inner: string): boolean {
   if (doubleColonParts.length > 2) {
     return false;
   }
-  const groups: string[] = inner.split(':');
-  for (let i: number = 0; i < groups.length; i++) {
-    if (groups[i].length > 4) {
-      return false;
+  let count: number = 0;
+  for (const side of doubleColonParts) {
+    if (side.length === 0) { continue; }
+    for (const group of side.split(':')) {
+      if (group.length === 0 || group.length > 4) { return false; }
+      count += 1;
     }
   }
-  return true;
+  return doubleColonParts.length === 2 ? count < 8 : count === 8;
 }
 
 function isValidHost(host: string): boolean {

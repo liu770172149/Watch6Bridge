@@ -41,6 +41,14 @@ with tempfile.TemporaryDirectory() as tmp:
         (common_dst / (name + ".ts")).write_text(src, encoding="utf-8")
     shutil.copyfile(test_file.parent / "watch_controller.test.ts", work / "watch_controller.test.ts")
 
+    # Exercise the real route queue with only the system boundary injected.
+    monitor = (common_src / "NetworkMonitor.ets").read_text(encoding="utf-8")
+    monitor = "\n".join(line for line in monitor.splitlines() if not line.startswith("import "))
+    (work / "monitor.ts").write_text(monitor, encoding="utf-8")
+    subprocess.run(["tsc", "--noCheck", "--target", "ES2020", "--module", "commonjs", "monitor.ts"],
+                   cwd=work, check=True)
+    subprocess.run(["node", str(test_file.parent / "network_monitor.test.cjs")], cwd=work, check=True)
+
     tsc_cmd = [
         "tsc",
         "--strict",

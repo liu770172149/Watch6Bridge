@@ -13,14 +13,14 @@ class Handle {
   private waitTimer: number = -1;
   private wake: (() => void) | null = null;
 
-  waitForSpace(): Promise<void> {
+  waitForSpace(delay: number): Promise<void> {
     return new Promise<void>((resolve): void => {
       this.wake = resolve;
       this.waitTimer = setTimeout((): void => {
         this.waitTimer = -1;
         this.wake = null;
         resolve();
-      }, 200);
+      }, delay);
     });
   }
   constructor(request: media.MediaSourceLoadingRequest) { this.request = request; }
@@ -148,9 +148,11 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
       this.phase = 'deliver';
       this.lastActivity = Date.now();
       let sent = 0;
+      let remaining: ArrayBuffer = data;
+      let delay: number = 200;
       while (sent < data.byteLength) {
         if (h.generation !== gen) { return; }
-        const count = h.request.respondData(id, pos, sent === 0 ? data : data.slice(sent));
+        const count = h.request.respondData(id, pos, remaining);
         this.lastResult = count;
         this.lastActivity = Date.now();
         if (count === -2) { this.phase = 'unneeded'; return; }
@@ -160,7 +162,8 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
           if (this.blocked === 1) {
             hilog.info(0x0001, 'Watch6Bridge', 'range waiting for buffer');
           }
-          await h.waitForSpace();
+          await h.waitForSpace(delay);
+          delay = Math.min(1000, delay * 2);
           continue;
         }
         if (count <= 0 || count > data.byteLength - sent) { throw new Error('Media buffer rejected'); }
@@ -170,6 +173,8 @@ export class AudioRangeLoader implements media.MediaSourceLoader {
         }
         this.bytes += count;
         sent += count;
+        delay = 200;
+        if (sent < data.byteLength) { remaining = data.slice(sent); }
         pos += count;
       }
     }

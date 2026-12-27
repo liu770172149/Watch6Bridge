@@ -65,7 +65,9 @@ function testServerUrl(): void {
   equal(normalizeServerUrl('https://[2001:db8::1]'), 'https://[2001:db8::1]', 'ipv6 no port');
   equal(maskServerUrl('https://gateway.example.invalid:8443'), 'gateway.example.invalid:8443', 'mask');
 
+  equal(normalizeServerUrl('https://[::1]'), 'https://[::1]', 'loopback');
   const rejected: string[] = [
+    'https://[1:2]', 'https://[1:2:3:4:5:6:7:8::]', 'https://[:1::2]', 'https://[1::2:]',
     '',
     'http://gateway.example.invalid:8765',
     'https://user:pass@gateway.example.invalid',

@@ -109,7 +109,7 @@ export struct BrowsePage {
   private rebindNet(): void {
     NetBinder.bindBest(this.serverUrl).then((): void => {
       this.netText = NetBinder.currentText();
-    });
+    }).catch((): void => { this.netText = '网络不可用'; });
   }
 
 /** 从 AppStorage 取浏览参数（BrowseParam：目标文件夹 id/名称/路径 id 链）。

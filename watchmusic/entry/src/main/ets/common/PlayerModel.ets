@@ -377,9 +377,7 @@ export class PlayerModel {
       this.loader = new AudioRangeLoader(req);
       src.setMediaResourceLoaderDelegate(this.loader);
     }
-    await p.setMediaSource(src);
-    if (!this.intent.current(epoch)) { return; }
-/** 挂接网络断开/恢复回调：断网暂停并提示，恢复后自动续播当前曲目 */
+    /** 挂接网络断开/恢复回调：断网暂停并提示，恢复后自动续播当前曲目 */
     NetBinder.onLost = (): void => {
       if (!this.intent.lost(epoch)) { return; }
       this.netLostFlag = true;
@@ -399,6 +397,7 @@ export class PlayerModel {
         this.requestPlay(this.queue, this.index, pos, true);
       }
     };
+    await p.setMediaSource(src);
   }
 
   // 暂停、断网等待、重试等待和播完后都不轮询。

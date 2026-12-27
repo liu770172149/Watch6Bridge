@@ -1,3 +1,4 @@
+import { NetworkMonitor } from './NetworkMonitor';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -56,7 +57,15 @@ export class GatewayClient {
   private active: http.HttpRequest[] = [];
   private retryTimers: RetryWaiter[] = [];
 
+  private generation: number = 0;
+  private monitor: NetworkMonitor;
+
+  constructor(monitor: NetworkMonitor) {
+    this.monitor = monitor;
+  }
+
   cancelAll(): void {
+    this.generation += 1;
     const snapshot: http.HttpRequest[] = this.active.slice();
     this.active = [];
     for (let i: number = 0; i < snapshot.length; i++) {
@@ -101,6 +110,16 @@ export class GatewayClient {
     headers: Record<string, string>,
     body?: string
   ): Promise<RawHttpResult> {
+    const generation: number = this.generation;
+    return this.monitor.runRequest<RawHttpResult>(async (): Promise<RawHttpResult> => {
+      if (generation !== this.generation) { throw new Error('请求已取消'); }
+      return await this.transport(url, method, headers, body);
+    });
+  }
+
+  private async transport(
+    url: string, method: http.RequestMethod, headers: Record<string, string>, body?: string
+  ): Promise<RawHttpResult> {
     const req: http.HttpRequest = http.createHttp();
     this.active.push(req);
     try {
@@ -119,6 +138,9 @@ export class GatewayClient {
     } catch (error) {
       const errCode: number = (error as BusinessError)?.code ?? 0;
       hilog.warn(0x0001, TAG, 'http transport failed method=%{public}s code=%{public}d', `${method}`, errCode);
+      if (method === http.RequestMethod.GET && this.active.indexOf(req) >= 0) {
+        this.monitor.avoidFailedRoute();
+      }
       throw new GatewayApiError(0, 'network_error', '', true, '网络或证书校验失败');
     } finally {
       this.removeActive(req);
@@ -148,6 +170,7 @@ export class GatewayClient {
         throw error;
       }
       await this.sleepRetry(400);
+      if (isStillValid()) { await this.monitor.ensureRoute(); }
       if (!isStillValid()) {
         throw error;
       }

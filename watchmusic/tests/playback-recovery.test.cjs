@@ -160,6 +160,7 @@ async function playing() {
       }),
       setAppNet: async n => {
         events.push(n.netId);
+        if (n.netId === wifi && cfg.duringPin) cfg.duringPin();
         if (n.netId === wifi && cfg.refuseWifi) { throw { code: 2100003 }; }
       },
       createNetConnection: spec => {
@@ -173,6 +174,31 @@ async function playing() {
     NetBinder.onLost = () => events.push('lost');
     NetBinder.onAvailable = () => events.push('available');
     return { NetBinder, events, cfg, handlers, systemHandlers };
+  }
+  {
+    const { NetBinder, events, cfg } = routes();
+    cfg.duringPin = () => NetBinder.unwatch();
+    await NetBinder.bindBest(publicServer);
+    await NetBinder.binding;
+    assert.deepEqual(events, [wifi, 0]);
+    assert.equal(NetBinder.currentText(), '未绑定');
+  }
+  {
+    const { NetBinder, events, cfg, handlers } = routes();
+    cfg.duringPin = () => handlers.netLost({ netId: wifi });
+    await NetBinder.bindBest(publicServer);
+    await drain();
+    assert.deepEqual(events, [wifi, 'lost', 0, 'available']);
+  }
+  {
+    const { NetBinder, events, cfg, handlers } = routes();
+    cfg.wifiValidated = false;
+    await NetBinder.bindBest(publicServer);
+    cfg.wifiValidated = true;
+    handlers.netCapabilitiesChange({});
+    handlers.netCapabilitiesChange({});
+    await drain();
+    assert.deepEqual(events, [wifi, 'available']);
   }
   // The network list may still advertise the just-lost Wi-Fi. Explicit unbind precedes resuming via BT.
   {
@@ -454,5 +480,5 @@ async function playing() {
     assert.equal(model.currentOccurrence, 'as:occ:2:mix');
     assert.equal(model.positionMs, 1234);
   }
-  console.log('Passed 25 playback, pagination, sleep and route scenarios with mocked HarmonyOS APIs');
+  console.log('Passed 28 playback, pagination, sleep and route scenarios with mocked HarmonyOS APIs');
 })().catch(error => { console.error(error); process.exitCode = 1; });

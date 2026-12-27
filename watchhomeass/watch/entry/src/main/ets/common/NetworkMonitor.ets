@@ -11,6 +11,12 @@ const TAG: string = 'WatchHomeAssNet';
  */
 export class NetworkMonitor {
   private watchers: connection.NetConnection[] = [];
+  private defaultWatch: connection.NetConnection | null = null;
+  private directWatch: connection.NetConnection | null = null;
+  private pending: Promise<void> | null = null;
+  private stateVersion: number = 0;
+  private failedId: number = -1;
+  private retryAfter: number = 0;
   private listener: (online: boolean) => void = (): void => {};
   private binding: Promise<void> = Promise.resolve();
   private boundId: number = -1;
@@ -28,12 +34,19 @@ export class NetworkMonitor {
       this.lostId = -1;
     }
     this.refreshState();
-    if (this.watchers.length === 0) {
+    this.ensureRoute().catch((): void => {});
+  }
+
+  private watchMissing(): void {
+    if (this.defaultWatch === null || this.watchers.indexOf(this.defaultWatch) < 0) {
       try {
-        this.subscribe(connection.createNetConnection());
+        this.defaultWatch = connection.createNetConnection();
+        this.subscribe(this.defaultWatch);
       } catch (error) {
         hilog.warn(0x0001, TAG, 'default net watch failed code=%{public}d', (error as BusinessError).code ?? 0);
       }
+    }
+    if (this.directWatch === null || this.watchers.indexOf(this.directWatch) < 0) {
       // A default-only watcher can miss Wi-Fi/Cellular when Bluetooth is the OS default.
       try {
         const direct: connection.NetSpecifier = {
@@ -41,12 +54,12 @@ export class NetworkMonitor {
             bearerTypes: [connection.NetBearType.BEARER_WIFI, connection.NetBearType.BEARER_CELLULAR]
           }
         };
-        this.subscribe(connection.createNetConnection(direct));
+        this.directWatch = connection.createNetConnection(direct);
+        this.subscribe(this.directWatch);
       } catch (error) {
         hilog.warn(0x0001, TAG, 'direct net watch failed code=%{public}d', (error as BusinessError).code ?? 0);
       }
     }
-    this.ensureRoute().catch((): void => {});
   }
 
   private isActive(gen: number): boolean {
@@ -129,13 +142,36 @@ export class NetworkMonitor {
   }
 
   ensureRoute(): Promise<void> {
+    if (!this.active) { return Promise.resolve(); }
+    this.watchMissing();
+    if (this.pending !== null) { return this.pending; }
     const gen: number = this.activeGen;
-    return this.enqueue(async (): Promise<void> => {
-      if (!this.isActive(gen)) {
-        return;
-      }
+    const task: Promise<void> = this.enqueue(async (): Promise<void> => {
+      if (!this.isActive(gen)) { return; }
+      this.pending = null;
       await this.selectBest(gen);
     });
+    this.pending = task;
+    return task;
+  }
+
+  // 选路与 HTTP 共用队列，避免请求途中切换应用绑定。取消后的排队请求不得发出。
+  runRequest<T>(work: () => Promise<T>): Promise<T> {
+    const gen: number = this.activeGen;
+    const result: Promise<T> = this.binding.then(async (): Promise<T> => {
+      if (!this.isActive(gen)) { throw new Error('请求已取消'); }
+      return await work();
+    });
+    this.binding = result.then((): void => {}, (): void => {});
+    return result;
+  }
+
+  // 系统验证通过不代表该线路能访问网关。仅在读取传输失败后暂避当前直连。
+  avoidFailedRoute(): void {
+    if (this.pinned && this.boundId > 0) {
+      this.failedId = this.boundId;
+      this.retryAfter = Date.now() + 30000;
+    }
   }
 
   private async useSystemRoute(gen: number, force: boolean = false): Promise<void> {
@@ -193,6 +229,7 @@ export class NetworkMonitor {
       await this.useSystemRoute(gen);
       return;
     }
+    this.stateVersion += 1;
     this.boundId = net.netId;
     this.listener(true);
   }
@@ -207,7 +244,8 @@ export class NetworkMonitor {
           return;
         }
         const net: connection.NetHandle = nets[i];
-        if (net.netId <= 0 || net.netId === this.lostId) {
+        if (net.netId <= 0 || net.netId === this.lostId ||
+          (net.netId === this.failedId && Date.now() < this.retryAfter)) {
           continue;
         }
         try {
@@ -218,6 +256,7 @@ export class NetworkMonitor {
           }
           if (caps.bearerTypes.indexOf(connection.NetBearType.BEARER_WIFI) >= 0 && wifiOk === null) {
             wifiOk = net;
+            break;
           } else if (caps.bearerTypes.indexOf(connection.NetBearType.BEARER_CELLULAR) >= 0 && cellOk === null) {
             cellOk = net;
           }
@@ -245,6 +284,7 @@ export class NetworkMonitor {
       return;
     }
     const gen: number = this.activeGen;
+    const version: number = ++this.stateVersion;
     if (this.pinned) {
       this.listener(this.boundId > 0 && this.boundId !== this.lostId);
       return;
@@ -254,11 +294,11 @@ export class NetworkMonitor {
       this.listener(online);
     } catch (_) {
       connection.getDefaultNet().then((net: connection.NetHandle): void => {
-        if (this.isActive(gen)) {
+        if (this.isActive(gen) && !this.pinned && this.stateVersion === version) {
           this.listener(net !== undefined && net.netId > 0);
         }
       }).catch((): void => {
-        if (this.isActive(gen)) {
+        if (this.isActive(gen) && !this.pinned && this.stateVersion === version) {
           this.listener(false);
         }
       });
@@ -266,6 +306,9 @@ export class NetworkMonitor {
   }
 
   stop(): void {
+    this.pending = null;
+    this.defaultWatch = null;
+    this.directWatch = null;
     this.active = false;
     this.activeGen += 1;
     this.boundId = -1;

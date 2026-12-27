@@ -14,7 +14,8 @@ export default class EntryAbility extends UIAbility {
     CtxHolder.ctx = this.context;
     try { this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET); } catch (error) {}
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
-    NetBinder.bindBest();
+    NetBinder.watch();
+    NetBinder.bindBest().catch((): void => {});
     AppConfig.loadDeviceId(this.context).then((id: string): void => {
       AppStorage.setOrCreate('deviceId', id);
     }).catch((): void => {});
@@ -55,7 +56,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     // 回前台时重新选网：后台期间 Wi-Fi/蓝牙连接状态可能已变化，避免继续走蓝牙代理
-    NetBinder.bindBest();
+    NetBinder.bindBest().catch((): void => {});
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'onForeground');
   }
 

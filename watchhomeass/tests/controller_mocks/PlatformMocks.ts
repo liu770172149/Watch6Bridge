@@ -27,6 +27,8 @@ export class NetworkMonitor {
   async ensureRoute(): Promise<void> {
     hooks.routeEnsures += 1;
   }
+  runRequest<T>(work: () => Promise<T>): Promise<T> { return work(); }
+  avoidFailedRoute(): void {}
   refreshState(): void {}
   stop(): void {
     hooks.netMonitorStops += 1;

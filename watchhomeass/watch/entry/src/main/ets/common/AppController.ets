@@ -83,8 +83,8 @@ export interface UnpairOutcome {
 }
 
 export class AppController {
-  private client: GatewayClient = new GatewayClient();
   private netMonitor: NetworkMonitor = new NetworkMonitor();
+  private client: GatewayClient = new GatewayClient(this.netMonitor);
   private guard: GenerationGuard = new GenerationGuard();
   private cred: StoredCredential | null = null;
   private fetchedAtMs: number = 0;
@@ -143,7 +143,7 @@ export class AppController {
     }
     this.initialized = true;
     this.initAppStorageDefaults();
-    this.startNetMonitor();
+    if (this.inForeground) { this.startNetMonitor(); }
 
     const ctx = CtxHolder.ctx;
     let savedUrl: string = '';
@@ -331,7 +331,6 @@ export class AppController {
       clearTimeout(this.bannerTimer);
       this.bannerTimer = -1;
     }
-    this.netMonitor.stop();
   }
 
   openSettings(): void {

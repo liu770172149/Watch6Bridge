@@ -69,10 +69,16 @@ async function test() {
   const back = new mod.AudioRangeLoader({ url, headers: { Cookie: 'id=fixture' } });
   const received = [];
   let full = true;
+  let tail;
   let finish = false;
   const backId = back.open({ url,
     respondHeader() {},
     respondData(i, off, data) {
+      if (off === 0) return 1;
+      if (off === 1) {
+        if (tail) assert.equal(data, tail);
+        tail = data;
+      }
       if (full) return -3;
       received.push(off);
       return data.byteLength;
@@ -86,7 +92,7 @@ async function test() {
   assert.equal(pending.length, 0);
   full = false;
   await new Promise(r => setTimeout(r, 250));
-  assert.deepEqual(received, [0]);
+  assert.deepEqual(received, [1]);
   assert.equal(finish, true);
   full = true;
   back.read(backId, 2, 2);
@@ -94,7 +100,7 @@ async function test() {
   back.dispose();
   full = false;
   await new Promise(r => setTimeout(r, 250));
-  assert.deepEqual(received, [0]);
+  assert.deepEqual(received, [1]);
   console.log('AudioRangeLoader mock regression tests passed, including buffer-full resume and cancellation');
 }
 test().catch(e => { console.error(e); process.exitCode = 1; });
