@@ -551,7 +551,7 @@ var (
 	shortDateRE   = regexp.MustCompile(`(\d{1,2})月(\d{1,2})日`)
 	departTimeRE  = regexp.MustCompile(`(\d{1,2}):(\d{2})(?:开|发车)?`)
 	seatRE        = regexp.MustCompile(`(\d{1,2})车(?:厢)?\s*(\d{1,3}[A-Fa-f]?号?|无座|上铺|中铺|下铺)`)
-	stationPairRE = regexp.MustCompile(`([\p{Han}]{2,8}站?)\s*(?:开往|至|—|->|→|-)\s*([\p{Han}]{2,8}站?)`)
+	stationPairRE = regexp.MustCompile(`([\p{Han}]{2,8}站)\s*(?:开往|至|—|->|→|-)\s*([\p{Han}]{2,8}站)`)
 	gateRE        = regexp.MustCompile(`检票口[:：\s]*([A-Za-z0-9\-]+)`)
 )
 

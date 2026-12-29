@@ -569,7 +569,7 @@ export class AppController {
       }
       this.flashCards = next;
       AppStorage.setOrCreate('flashCards', next);
-      Haptics.pulseShort();
+      Haptics.tapConfirm();
       this.showBanner('闪卡已完成并销毁', 'ok', 2200);
       return true;
     } catch (error) {

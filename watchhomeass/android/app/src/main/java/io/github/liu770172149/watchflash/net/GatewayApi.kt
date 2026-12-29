@@ -31,7 +31,7 @@ data class RemoteFlashCard(
 class GatewayApiException(val status: Int, val code: String, message: String) : Exception(message)
 
 /**
- * Minimal HTTPS-only client for Watch6Gateway /watch/v1/* phone-role endpoints.
+ * Minimal HTTPS-only client for Watch6Gateway /watch/v1 phone-role endpoints.
  */
 object GatewayApi {
     private const val CONNECT_TIMEOUT_MS = 8000
