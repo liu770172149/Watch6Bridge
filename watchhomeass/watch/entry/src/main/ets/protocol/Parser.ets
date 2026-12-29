@@ -9,6 +9,8 @@ import {
   CardItem,
   DashboardData,
   ErrorEnvelope,
+  FlashCard,
+  FlashCardCategory,
   HealthData,
   ItemType,
   OperationData,
@@ -56,6 +58,17 @@ interface RawGroup {
   items?: RawCard[];
 }
 
+interface RawFlashCard {
+  id?: string;
+  category?: string;
+  title?: string;
+  primaryCode?: string;
+  detail?: string;
+  source?: string;
+  expiresAt?: number;
+  updatedAt?: string;
+}
+
 interface RawDashboard {
   schemaVersion?: number;
   gatewayId?: string;
@@ -64,6 +77,7 @@ interface RawDashboard {
   staleAfterSec?: number;
   updatedAt?: string;
   groups?: RawGroup[];
+  flashCards?: RawFlashCard[];
 }
 
 interface RawOperation {
@@ -250,6 +264,36 @@ export function parseDashboardResponse(raw: string): DashboardData {
     }
   }
 
+  const flashCards: FlashCard[] = [];
+  const rawFlash: RawFlashCard[] = Array.isArray(obj.flashCards) ? obj.flashCards : [];
+  for (let k: number = 0; k < rawFlash.length; k++) {
+    const rf: RawFlashCard = rawFlash[k];
+    if (rf === null || typeof rf !== 'object' || !isNonEmptyString(rf.id) || !isNonEmptyString(rf.title) || !isNonEmptyString(rf.primaryCode)) {
+      continue;
+    }
+    const cat: FlashCardCategory | null =
+      rf.category === 'parcel' ||
+      rf.category === 'train' ||
+      rf.category === 'movie' ||
+      rf.category === 'hospital' ||
+      rf.category === 'note'
+        ? rf.category
+        : null;
+    if (cat === null) {
+      continue;
+    }
+    flashCards.push({
+      id: rf.id as string,
+      category: cat,
+      title: rf.title as string,
+      primaryCode: rf.primaryCode as string,
+      detail: typeof rf.detail === 'string' ? rf.detail : '',
+      source: typeof rf.source === 'string' ? rf.source : '',
+      expiresAt: typeof rf.expiresAt === 'number' && Number.isFinite(rf.expiresAt) ? rf.expiresAt : 0,
+      updatedAt: typeof rf.updatedAt === 'string' ? rf.updatedAt : ''
+    });
+  }
+
   return {
     schemaVersion: 1,
     gatewayId: obj.gatewayId as string,
@@ -257,7 +301,8 @@ export function parseDashboardResponse(raw: string): DashboardData {
     revision: obj.revision,
     staleAfterSec: staleAfterSec,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
-    groups: groups
+    groups: groups,
+    flashCards: flashCards
   };
 }
 

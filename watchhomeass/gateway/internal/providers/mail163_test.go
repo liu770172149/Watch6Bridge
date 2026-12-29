@@ -1,0 +1,221 @@
+package providers
+
+import (
+	"bufio"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"fmt"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"watchhomeass/gateway/internal/config"
+	"watchhomeass/gateway/internal/store"
+)
+
+func selfSignedTLS(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	parsed, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(parsed)
+	return cert, pool
+}
+
+func TestParse12306Mail(t *testing.T) {
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.FixedZone("CST", 8*3600))
+	body := "尊敬的旅客：您已成功购买2026年12月30日G1234次列车，上海虹桥站开往杭州东站，14:20开，05车08F号，检票口A3。"
+	act := Parse12306Mail("网上购票系统-用户支付通知", body, now, now)
+	if act == nil || act.Refund || act.Card == nil {
+		t.Fatalf("expected ticket action, got %+v", act)
+	}
+	if act.DedupeKey != "train:2026-12-30:G1234" {
+		t.Fatalf("unexpected dedupe key: %s", act.DedupeKey)
+	}
+	if act.Card.Title != "G1234 上海虹桥→杭州东" {
+		t.Fatalf("unexpected title: %s", act.Card.Title)
+	}
+	if act.Card.PrimaryCode != "05车08F" {
+		t.Fatalf("unexpected primaryCode: %s", act.Card.PrimaryCode)
+	}
+	if !strings.Contains(act.Card.Detail, "14:20开") || !strings.Contains(act.Card.Detail, "检票口A3") {
+		t.Fatalf("unexpected detail: %s", act.Card.Detail)
+	}
+
+	refund := Parse12306Mail("退票通知", "您购买的2026年12月30日G1234次列车已退票成功。", now, now)
+	if refund == nil || !refund.Refund || refund.DedupeKey != "train:2026-12-30:G1234" {
+		t.Fatalf("expected refund action, got %+v", refund)
+	}
+}
+
+func TestMail163SyncerRequiresRFC2971IDAndAppliesRefund(t *testing.T) {
+	cert, pool := selfSignedTLS(t)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	futureDate := time.Now().AddDate(0, 0, 2)
+	dateCN := fmt.Sprintf("%04d年%02d月%02d日", futureDate.Year(), int(futureDate.Month()), futureDate.Day())
+	ticketBody := base64.StdEncoding.EncodeToString([]byte("您已购买" + dateCN + "G5678次，北京南站至上海虹桥站，09:15开，03车12A号。"))
+	ticketRaw := "From: 12306@rails.com.cn\r\nSubject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("12306购票成功通知")) + "?=\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + ticketBody
+	refundRaw := "From: 12306@rails.com.cn\r\nSubject: 12306退票通知\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + dateCN + "G5678次列车已退票成功。"
+
+	var mu sync.Mutex
+	mails := map[string]string{"101": ticketRaw}
+	sawID := false
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				_, _ = fmt.Fprint(c, "* OK Mock 163 IMAP Ready\r\n")
+				idSent := false
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimRight(line, "\r\n")
+					parts := strings.SplitN(line, " ", 2)
+					if len(parts) < 2 {
+						continue
+					}
+					tag, rest := parts[0], parts[1]
+					upper := strings.ToUpper(rest)
+					switch {
+					case strings.HasPrefix(upper, "LOGIN "):
+						if strings.Contains(rest, `"user@163.com"`) && strings.Contains(rest, `"auth-code-123"`) {
+							_, _ = fmt.Fprintf(c, "%s OK LOGIN completed\r\n", tag)
+						} else {
+							_, _ = fmt.Fprintf(c, "%s NO LOGIN failed\r\n", tag)
+						}
+					case strings.HasPrefix(upper, "ID "):
+						idSent = true
+						mu.Lock()
+						sawID = true
+						mu.Unlock()
+						_, _ = fmt.Fprintf(c, "%s OK ID completed\r\n", tag)
+					case strings.HasPrefix(upper, "EXAMINE INBOX"):
+						if !idSent {
+							_, _ = fmt.Fprintf(c, "%s NO EXAMINE Unsafe Login\r\n", tag)
+							continue
+						}
+						_, _ = fmt.Fprintf(c, "%s OK [READ-ONLY] EXAMINE completed\r\n", tag)
+					case strings.HasPrefix(upper, "UID SEARCH "):
+						mu.Lock()
+						uids := make([]string, 0, len(mails))
+						for u := range mails {
+							uids = append(uids, u)
+						}
+						mu.Unlock()
+						_, _ = fmt.Fprintf(c, "* SEARCH %s\r\n%s OK SEARCH completed\r\n", strings.Join(uids, " "), tag)
+					case strings.HasPrefix(upper, "UID FETCH "):
+						f := strings.Fields(rest)
+						uid := f[2]
+						mu.Lock()
+						raw := mails[uid]
+						mu.Unlock()
+						_, _ = fmt.Fprintf(c, "* 1 FETCH (UID %s BODY[] {%d}\r\n%s)\r\n%s OK FETCH completed\r\n", uid, len(raw), raw, tag)
+					case strings.HasPrefix(upper, "LOGOUT"):
+						_, _ = fmt.Fprintf(c, "* BYE\r\n%s OK LOGOUT\r\n", tag)
+						return
+					default:
+						_, _ = fmt.Fprintf(c, "%s BAD unknown\r\n", tag)
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	passFile := filepath.Join(tmp, "mail163-auth")
+	if err := os.WriteFile(passFile, []byte("auth-code-123\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	syncer, err := NewMail163Syncer(config.Mail163{
+		Enabled:      true,
+		Username:     "user@163.com",
+		PasswordFile: "mail163-auth",
+		IMAPAddr:     ln.Addr().String(),
+	}, tmp, st, &tls.Config{RootCAs: pool, ServerName: "127.0.0.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status, err := syncer.SyncNow(context.Background())
+	if err != nil || status.LastResult != "ok" || status.SyncedCount != 1 {
+		t.Fatalf("expected 1 synced ticket, got status=%+v err=%v", status, err)
+	}
+	mu.Lock()
+	if !sawID {
+		t.Fatal("RFC 2971 ID command was not sent")
+	}
+	mu.Unlock()
+
+	cards, err := st.ListActiveFlashCards(context.Background(), time.Now())
+	if err != nil || len(cards) != 1 || cards[0].PrimaryCode != "03车12A" {
+		t.Fatalf("unexpected cards after ticket sync: %+v err=%v", cards, err)
+	}
+
+	// Second sync with refund email should remove the train card.
+	mu.Lock()
+	mails["102"] = refundRaw
+	mu.Unlock()
+	status, err = syncer.SyncNow(context.Background())
+	if err != nil || status.LastResult != "ok" || status.SyncedCount != 1 {
+		t.Fatalf("expected refund applied, got status=%+v err=%v", status, err)
+	}
+	cards, err = st.ListActiveFlashCards(context.Background(), time.Now())
+	if err != nil || len(cards) != 0 {
+		t.Fatalf("expected 0 cards after refund, got %+v err=%v", cards, err)
+	}
+}

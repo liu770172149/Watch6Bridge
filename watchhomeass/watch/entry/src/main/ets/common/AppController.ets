@@ -6,6 +6,7 @@ import {
   CardItem,
   DashboardData,
   ErrorScene,
+  FlashCard,
   HealthData,
   PairData,
   PendingOperation,
@@ -101,6 +102,8 @@ export class AppController {
   private resumeRequested: boolean = false;
   private dashboardEpoch: number = 0;
   private cards: CardGroup[] = [];
+  private flashCards: FlashCard[] = [];
+  private flashDeleting: boolean = false;
   private initialized: boolean = false;
   private inForeground: boolean = true;
 
@@ -108,6 +111,7 @@ export class AppController {
     AppStorage.setOrCreate('stage', 'loading');
     AppStorage.setOrCreate('lastServerUrl', 'https://');
     AppStorage.setOrCreate('groups', [] as CardGroup[]);
+    AppStorage.setOrCreate('flashCards', [] as FlashCard[]);
     AppStorage.setOrCreate('revision', 0);
     AppStorage.setOrCreate('lastSyncText', '--:--:--');
     AppStorage.setOrCreate('lastLatencyMs', 0);
@@ -196,11 +200,14 @@ export class AppController {
     this.cancelTimersAndHttp();
     this.cred = null;
     this.cards = [];
+    this.flashCards = [];
+    this.flashDeleting = false;
     this.setCredentialBlocked(false);
     AppStorage.setOrCreate('pendingUnresolved', false);
     this.fetchedAtMs = 0;
     this.revision = 0;
     AppStorage.setOrCreate('groups', [] as CardGroup[]);
+    AppStorage.setOrCreate('flashCards', [] as FlashCard[]);
     AppStorage.setOrCreate('revision', 0);
     AppStorage.setOrCreate('lastSyncText', '--:--:--');
     AppStorage.setOrCreate('lastLatencyMs', 0);
@@ -508,7 +515,9 @@ export class AppController {
       this.staleAfterSec = data.staleAfterSec;
       this.revision = data.revision;
       this.cards = data.groups;
+      this.flashCards = data.flashCards !== undefined ? data.flashCards : [];
       AppStorage.setOrCreate('groups', data.groups);
+      AppStorage.setOrCreate('flashCards', this.flashCards);
       AppStorage.setOrCreate('revision', data.revision);
       AppStorage.setOrCreate('lastSyncText', formatLocalTime(nowMs));
       AppStorage.setOrCreate('lastLatencyMs', nowMs - startMs);
@@ -530,6 +539,48 @@ export class AppController {
       const apiErr: ApiErrorInfo = toApiError(error as Object);
       await this.handleCommonError(apiErr, 'dashboard');
       return false;
+    }
+  }
+
+  async deleteFlashCard(cardId: string): Promise<boolean> {
+    if (this.flashDeleting || !this.inForeground || this.credentialBlocked) {
+      return false;
+    }
+    const c: StoredCredential | null = this.cred;
+    if (c === null) {
+      return false;
+    }
+    this.flashDeleting = true;
+    const token: number = this.guard.current();
+    try {
+      await this.netMonitor.ensureRoute();
+      if (!this.inForeground || !this.guard.isCurrent(token) || this.cred !== c) {
+        return false;
+      }
+      await this.client.deleteFlashCard(c.serverUrl, c.deviceToken, cardId);
+      if (!this.guard.isCurrent(token) || this.cred !== c) {
+        return false;
+      }
+      const next: FlashCard[] = [];
+      for (let i: number = 0; i < this.flashCards.length; i++) {
+        if (this.flashCards[i].id !== cardId) {
+          next.push(this.flashCards[i]);
+        }
+      }
+      this.flashCards = next;
+      AppStorage.setOrCreate('flashCards', next);
+      Haptics.pulseShort();
+      this.showBanner('闪卡已完成并销毁', 'ok', 2200);
+      return true;
+    } catch (error) {
+      if (!this.guard.isCurrent(token)) {
+        return false;
+      }
+      const apiErr: ApiErrorInfo = toApiError(error as Object);
+      await this.handleCommonError(apiErr, 'action');
+      return false;
+    } finally {
+      this.flashDeleting = false;
     }
   }
 

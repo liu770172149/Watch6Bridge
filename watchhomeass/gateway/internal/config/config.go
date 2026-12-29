@@ -40,6 +40,13 @@ type HA struct {
 	BaseURL   string `yaml:"base_url"`
 	TokenFile string `yaml:"token_file"`
 }
+type Mail163 struct {
+	Enabled         bool   `yaml:"enabled,omitempty"`
+	Username        string `yaml:"username,omitempty"`
+	PasswordFile    string `yaml:"password_file,omitempty"`
+	IMAPAddr        string `yaml:"imap_addr,omitempty"`
+	PollIntervalSec int    `yaml:"poll_interval_sec,omitempty"`
+}
 type Item struct {
 	ID        string `yaml:"id"`
 	Type      string `yaml:"type"`
@@ -62,12 +69,14 @@ type Config struct {
 	SchemaVersion int     `yaml:"schema_version"`
 	Server        Server  `yaml:"server"`
 	HA            HA      `yaml:"ha"`
+	Mail163       Mail163 `yaml:"mail163,omitempty"`
 	Groups        []Group `yaml:"groups"`
 }
 
 var idRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 var mountRE = regexp.MustCompile("^/vol[1-9][0-9]*$")
 var entityRE = regexp.MustCompile(`^[a-z_]+\.[a-z0-9_]+$`)
+var emailRE = regexp.MustCompile(`^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$`)
 var icons = map[string]bool{"": true, "light": true, "switch": true, "scene": true, "temp": true, "humidity": true, "sensor": true, "cpu": true, "mem": true, "disk": true, "server": true, "power": true}
 
 func Load(path string) (Config, error) {
@@ -181,6 +190,9 @@ func (c Config) Validate() error {
 	} else if c.HA.TokenFile != "" {
 		return errors.New("HA token_file requires base_url")
 	}
+	if err := validateMail163(c.Mail163); err != nil {
+		return err
+	}
 	if len(c.Groups) == 0 || len(c.Groups) > 16 {
 		return errors.New("group count out of range")
 	}
@@ -204,6 +216,33 @@ func (c Config) Validate() error {
 	}
 	if total > 64 {
 		return errors.New("too many items")
+	}
+	return nil
+}
+func validateMail163(m Mail163) error {
+	if m.PollIntervalSec != 0 && !in(m.PollIntervalSec, 60, 3600) {
+		return errors.New("mail163 poll_interval_sec out of range")
+	}
+	if m.IMAPAddr != "" {
+		host, port, err := net.SplitHostPort(m.IMAPAddr)
+		if err != nil || strings.TrimSpace(host) == "" || !validPort(port) || strings.ContainsAny(host, "\r\n\t ") {
+			return errors.New("mail163 imap_addr must be host:port")
+		}
+	}
+	if m.PasswordFile != "" {
+		if filepath.Base(m.PasswordFile) != m.PasswordFile || m.PasswordFile == "." || m.PasswordFile == ".." {
+			return errors.New("mail163 password_file must be a local filename")
+		}
+	}
+	if m.Username != "" {
+		if len(m.Username) > 128 || !emailRE.MatchString(m.Username) {
+			return errors.New("mail163 username must be a valid email address")
+		}
+	}
+	if m.Enabled {
+		if m.Username == "" || m.PasswordFile == "" {
+			return errors.New("mail163 requires username and password_file when enabled")
+		}
 	}
 	return nil
 }

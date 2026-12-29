@@ -18,12 +18,23 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
+
+const (
+	RoleWatch = "watch"
+	RolePhone = "phone"
+)
+
+func ValidRole(role string) bool {
+	return role == RoleWatch || role == RolePhone
+}
 
 var (
 	ErrUnauthorized = errors.New("unauthorized")
@@ -31,15 +42,30 @@ var (
 	ErrPair         = errors.New("invalid, expired or locked pairing code")
 	ErrNotFound     = errors.New("not found")
 	ErrConflict     = errors.New("idempotency conflict")
+	ErrInvalidCard  = errors.New("invalid flash card")
+	ErrCardLimit    = errors.New("flash card limit exceeded")
 )
 
 type Grants map[string]string
 type Device struct {
 	ID        string `json:"deviceId"`
 	Name      string `json:"deviceName"`
+	Role      string `json:"role"`
 	ExpiresAt int64  `json:"expiresAt"`
 	RevokedAt *int64 `json:"revokedAt,omitempty"`
 	Grants    Grants `json:"grants"`
+}
+type FlashCard struct {
+	ID          string `json:"id"`
+	DedupeKey   string `json:"dedupeKey,omitempty"`
+	Category    string `json:"category"`
+	Title       string `json:"title"`
+	PrimaryCode string `json:"primaryCode"`
+	Detail      string `json:"detail,omitempty"`
+	Source      string `json:"source"`
+	CreatedAt   int64  `json:"createdAt"`
+	UpdatedAt   int64  `json:"updatedAt"`
+	ExpiresAt   int64  `json:"expiresAt"`
 }
 type Operation struct {
 	RequestID   string `json:"requestId"`
@@ -61,12 +87,15 @@ type Store struct {
 
 const schema = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS pair_codes(id INTEGER PRIMARY KEY CHECK(id=1),code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,grants TEXT NOT NULL,consumed INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS devices(device_id TEXT PRIMARY KEY,client_id TEXT NOT NULL,name TEXT NOT NULL,token_hash TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,revoked_at INTEGER,grants TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pair_codes(id INTEGER PRIMARY KEY CHECK(id=1),code_hash TEXT NOT NULL,expires_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,grants TEXT NOT NULL,consumed INTEGER NOT NULL DEFAULT 0,role TEXT NOT NULL DEFAULT 'watch');
+CREATE TABLE IF NOT EXISTS devices(device_id TEXT PRIMARY KEY,client_id TEXT NOT NULL,name TEXT NOT NULL,token_hash TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,revoked_at INTEGER,grants TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'watch');
 CREATE INDEX IF NOT EXISTS idx_device_client ON devices(client_id);
 CREATE TABLE IF NOT EXISTS operations(device_id TEXT NOT NULL REFERENCES devices(device_id),request_id TEXT NOT NULL,action_id TEXT NOT NULL,fingerprint TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed','unknown')),http_status INTEGER NOT NULL,code TEXT NOT NULL DEFAULT '',message TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(device_id,request_id));
 CREATE INDEX IF NOT EXISTS idx_ops_expiry ON operations(expires_at);
 CREATE TABLE IF NOT EXISTS audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER NOT NULL,actor TEXT NOT NULL,event TEXT NOT NULL,target TEXT NOT NULL,outcome TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS flash_cards(id TEXT PRIMARY KEY,dedupe_key TEXT NOT NULL DEFAULT '',category TEXT NOT NULL CHECK(category IN ('parcel','train','movie','hospital','note')),title TEXT NOT NULL,primary_code TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',source TEXT NOT NULL CHECK(source IN ('phone_auto','phone_share','mail_163')),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_flash_expiry ON flash_cards(expires_at);
+CREATE INDEX IF NOT EXISTS idx_flash_dedupe ON flash_cards(dedupe_key) WHERE dedupe_key != '';
 `
 
 func Open(dir string) (*Store, error) {
@@ -177,6 +206,12 @@ func (s *Store) init() error {
 	if _, e = tx.ExecContext(ctx, schema); e != nil {
 		return e
 	}
+	if e = ensureColumn(ctx, tx, "pair_codes", "role", "TEXT NOT NULL DEFAULT 'watch'"); e != nil {
+		return e
+	}
+	if e = ensureColumn(ctx, tx, "devices", "role", "TEXT NOT NULL DEFAULT 'watch'"); e != nil {
+		return e
+	}
 	if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO meta VALUES ('schema_version','1'),('gateway_id',?),('config_revision','0'),('config_hash','')", uuid.NewString()); e != nil {
 		return e
 	}
@@ -242,9 +277,45 @@ func audit(ctx context.Context, tx *sql.Tx, actor, event, target, outcome string
 	_, e := tx.ExecContext(ctx, "INSERT INTO audit_logs(ts,actor,event,target,outcome) VALUES(?,?,?,?,?)", time.Now().Unix(), actor, event, target, outcome)
 	return e
 }
+func ensureColumn(ctx context.Context, tx *sql.Tx, table, column, def string) error {
+	rows, e := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if e = rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); e != nil {
+			return e
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	_, e = tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column+" "+def)
+	return e
+}
 func (s *Store) CreateCode(ctx context.Context, grants Grants, ttl int, now time.Time) (string, error) {
-	if len(grants) == 0 || ttl < 30 || ttl > 300 {
+	return s.CreateCodeWithRole(ctx, RoleWatch, grants, ttl, now)
+}
+func (s *Store) CreateCodeWithRole(ctx context.Context, role string, grants Grants, ttl int, now time.Time) (string, error) {
+	if !ValidRole(role) || ttl < 30 || ttl > 300 {
 		return "", ErrForbidden
+	}
+	if role == RoleWatch && len(grants) == 0 {
+		return "", ErrForbidden
+	}
+	if grants == nil {
+		grants = Grants{}
+	}
+	if role == RolePhone {
+		grants = Grants{}
 	}
 	n, e := rand.Int(rand.Reader, big.NewInt(1000000))
 	if e != nil {
@@ -262,10 +333,10 @@ func (s *Store) CreateCode(ctx context.Context, grants Grants, ttl int, now time
 	defer tx.Rollback()
 	// Only one outstanding code exists. Wrong guesses count against that
 	// code regardless of the supplied device identifier or guessed digits.
-	if _, e = tx.ExecContext(ctx, "INSERT INTO pair_codes(id,code_hash,expires_at,attempts,grants,consumed) VALUES(1,?,?,0,?,0) ON CONFLICT(id) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at,attempts=0,grants=excluded.grants,consumed=0", s.codeHash(code), now.Unix()+int64(ttl), string(b)); e != nil {
+	if _, e = tx.ExecContext(ctx, "INSERT INTO pair_codes(id,code_hash,expires_at,attempts,grants,consumed,role) VALUES(1,?,?,0,?,0,?) ON CONFLICT(id) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at,attempts=0,grants=excluded.grants,consumed=0,role=excluded.role", s.codeHash(code), now.Unix()+int64(ttl), string(b), role); e != nil {
 		return "", e
 	}
-	if e = audit(ctx, tx, "admin", "pair_created", "", "ok"); e != nil {
+	if e = audit(ctx, tx, "admin", "pair_created", role, "ok"); e != nil {
 		return "", e
 	}
 	if e = tx.Commit(); e != nil {
@@ -280,15 +351,18 @@ func (s *Store) Pair(ctx context.Context, code, clientID, name string, ttl int, 
 		return device, "", e
 	}
 	defer tx.Rollback()
-	var ch, grants string
+	var ch, grants, role string
 	var expires int64
 	var attempts, consumed int
-	e = tx.QueryRowContext(ctx, "SELECT code_hash,expires_at,attempts,grants,consumed FROM pair_codes WHERE id=1").Scan(&ch, &expires, &attempts, &grants, &consumed)
+	e = tx.QueryRowContext(ctx, "SELECT code_hash,expires_at,attempts,grants,consumed,role FROM pair_codes WHERE id=1").Scan(&ch, &expires, &attempts, &grants, &consumed, &role)
 	if errors.Is(e, sql.ErrNoRows) {
 		return device, "", ErrPair
 	}
 	if e != nil {
 		return device, "", e
+	}
+	if !ValidRole(role) {
+		role = RoleWatch
 	}
 	if expires <= now.Unix() || attempts >= 5 || consumed != 0 {
 		return device, "", ErrPair
@@ -309,7 +383,7 @@ func (s *Store) Pair(ctx context.Context, code, clientID, name string, ttl int, 
 	if e != nil {
 		return device, "", e
 	}
-	device = Device{ID: uuid.NewString(), Name: name, ExpiresAt: now.Unix() + int64(ttl)}
+	device = Device{ID: uuid.NewString(), Name: name, Role: role, ExpiresAt: now.Unix() + int64(ttl)}
 	if e = json.Unmarshal([]byte(grants), &device.Grants); e != nil {
 		return device, "", e
 	}
@@ -318,13 +392,13 @@ func (s *Store) Pair(ctx context.Context, code, clientID, name string, ttl int, 
 	if _, e = tx.ExecContext(ctx, "UPDATE devices SET revoked_at=? WHERE client_id=? AND revoked_at IS NULL", now.Unix(), clientID); e != nil {
 		return device, "", e
 	}
-	if _, e = tx.ExecContext(ctx, "INSERT INTO devices(device_id,client_id,name,token_hash,created_at,expires_at,grants) VALUES(?,?,?,?,?,?,?)", device.ID, clientID, name, hash(token), now.Unix(), device.ExpiresAt, grants); e != nil {
+	if _, e = tx.ExecContext(ctx, "INSERT INTO devices(device_id,client_id,name,token_hash,created_at,expires_at,grants,role) VALUES(?,?,?,?,?,?,?,?)", device.ID, clientID, name, hash(token), now.Unix(), device.ExpiresAt, grants, role); e != nil {
 		return device, "", e
 	}
 	if _, e = tx.ExecContext(ctx, "UPDATE pair_codes SET consumed=1 WHERE id=1"); e != nil {
 		return device, "", e
 	}
-	if e = audit(ctx, tx, device.ID, "pair_ok", "", "ok"); e != nil {
+	if e = audit(ctx, tx, device.ID, "pair_ok", role, "ok"); e != nil {
 		return device, "", e
 	}
 	if e = tx.Commit(); e != nil {
@@ -335,9 +409,12 @@ func (s *Store) Pair(ctx context.Context, code, clientID, name string, ttl int, 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var d Device
 	var grants string
-	e := row.Scan(&d.ID, &d.Name, &d.ExpiresAt, &d.RevokedAt, &grants)
+	e := row.Scan(&d.ID, &d.Name, &d.Role, &d.ExpiresAt, &d.RevokedAt, &grants)
 	if e != nil {
 		return d, e
+	}
+	if !ValidRole(d.Role) {
+		d.Role = RoleWatch
 	}
 	e = json.Unmarshal([]byte(grants), &d.Grants)
 	return d, e
@@ -347,7 +424,7 @@ func (s *Store) Auth(ctx context.Context, token string, now time.Time) (Device, 
 	if len(token) != 43 {
 		return d, ErrUnauthorized
 	}
-	d, e := scanDevice(s.db.QueryRowContext(ctx, "SELECT device_id,name,expires_at,revoked_at,grants FROM devices WHERE token_hash=?", hash(token)))
+	d, e := scanDevice(s.db.QueryRowContext(ctx, "SELECT device_id,name,role,expires_at,revoked_at,grants FROM devices WHERE token_hash=?", hash(token)))
 	if errors.Is(e, sql.ErrNoRows) {
 		return Device{}, ErrUnauthorized
 	}
@@ -360,7 +437,7 @@ func (s *Store) Auth(ctx context.Context, token string, now time.Time) (Device, 
 	return d, nil
 }
 func (s *Store) Device(ctx context.Context, id string, now time.Time) (Device, error) {
-	d, e := scanDevice(s.db.QueryRowContext(ctx, "SELECT device_id,name,expires_at,revoked_at,grants FROM devices WHERE device_id=?", id))
+	d, e := scanDevice(s.db.QueryRowContext(ctx, "SELECT device_id,name,role,expires_at,revoked_at,grants FROM devices WHERE device_id=?", id))
 	if errors.Is(e, sql.ErrNoRows) {
 		return Device{}, ErrUnauthorized
 	}
@@ -373,7 +450,7 @@ func (s *Store) Device(ctx context.Context, id string, now time.Time) (Device, e
 	return d, nil
 }
 func (s *Store) Devices(ctx context.Context) ([]Device, error) {
-	rows, e := s.db.QueryContext(ctx, "SELECT device_id,name,expires_at,revoked_at,grants FROM devices ORDER BY created_at DESC LIMIT 200")
+	rows, e := s.db.QueryContext(ctx, "SELECT device_id,name,role,expires_at,revoked_at,grants FROM devices ORDER BY created_at DESC LIMIT 200")
 	if e != nil {
 		return nil, e
 	}
@@ -509,6 +586,239 @@ func (s *Store) Finish(ctx context.Context, id string, o Operation, status strin
 	return result, nil
 }
 
+const (
+	MaxActiveFlashCards = 32
+	MaxFlashCardTTLSec  = 16 * 24 * 3600
+)
+
+func validFlashCategory(v string) bool {
+	switch v {
+	case "parcel", "train", "movie", "hospital", "note":
+		return true
+	default:
+		return false
+	}
+}
+func validFlashSource(v string) bool {
+	switch v {
+	case "phone_auto", "phone_share", "mail_163":
+		return true
+	default:
+		return false
+	}
+}
+func cleanSingleLine(v string, maxRunes int) (string, bool) {
+	v = strings.TrimSpace(v)
+	if strings.ContainsAny(v, "\r\n\t") || utf8.RuneCountInString(v) > maxRunes {
+		return "", false
+	}
+	return v, true
+}
+func sanitizeFlashCard(c FlashCard, now time.Time) (FlashCard, error) {
+	if !validFlashCategory(c.Category) || !validFlashSource(c.Source) {
+		return FlashCard{}, ErrInvalidCard
+	}
+	title, ok := cleanSingleLine(c.Title, 48)
+	if !ok || title == "" {
+		return FlashCard{}, ErrInvalidCard
+	}
+	code, ok := cleanSingleLine(c.PrimaryCode, 64)
+	if !ok || code == "" {
+		return FlashCard{}, ErrInvalidCard
+	}
+	detail, ok := cleanSingleLine(c.Detail, 96)
+	if !ok {
+		return FlashCard{}, ErrInvalidCard
+	}
+	dedupe, ok := cleanSingleLine(c.DedupeKey, 96)
+	if !ok {
+		return FlashCard{}, ErrInvalidCard
+	}
+	nowUnix := now.Unix()
+	if c.ExpiresAt <= nowUnix || c.ExpiresAt > nowUnix+MaxFlashCardTTLSec {
+		return FlashCard{}, ErrInvalidCard
+	}
+	c.Title = title
+	c.PrimaryCode = code
+	c.Detail = detail
+	c.DedupeKey = dedupe
+	return c, nil
+}
+func mergeFlashDetail(oldDetail, newDetail string) string {
+	if newDetail == "" {
+		return oldDetail
+	}
+	if oldDetail == "" || oldDetail == newDetail || strings.Contains(newDetail, oldDetail) {
+		return newDetail
+	}
+	if strings.Contains(oldDetail, newDetail) {
+		return oldDetail
+	}
+	merged := oldDetail + " · " + newDetail
+	if utf8.RuneCountInString(merged) <= 96 {
+		return merged
+	}
+	return newDetail
+}
+func scanFlashCard(row interface{ Scan(...any) error }) (FlashCard, error) {
+	var c FlashCard
+	e := row.Scan(&c.ID, &c.DedupeKey, &c.Category, &c.Title, &c.PrimaryCode, &c.Detail, &c.Source, &c.CreatedAt, &c.UpdatedAt, &c.ExpiresAt)
+	if errors.Is(e, sql.ErrNoRows) {
+		e = ErrNotFound
+	}
+	return c, e
+}
+
+const flashCols = "id,dedupe_key,category,title,primary_code,detail,source,created_at,updated_at,expires_at"
+
+func (s *Store) UpsertFlashCard(ctx context.Context, card FlashCard, actor string, now time.Time) (FlashCard, error) {
+	c, err := sanitizeFlashCard(card, now)
+	if err != nil {
+		return FlashCard{}, err
+	}
+	t := now.Unix()
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return FlashCard{}, e
+	}
+	defer tx.Rollback()
+	if _, e = tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE expires_at<=?", t); e != nil {
+		return FlashCard{}, e
+	}
+	if c.DedupeKey != "" {
+		existing, e := scanFlashCard(tx.QueryRowContext(ctx, "SELECT "+flashCols+" FROM flash_cards WHERE dedupe_key=? AND expires_at>? ORDER BY updated_at DESC LIMIT 1", c.DedupeKey, t))
+		if e == nil {
+			mergedDetail := mergeFlashDetail(existing.Detail, c.Detail)
+			expiresAt := c.ExpiresAt
+			if existing.ExpiresAt > expiresAt {
+				expiresAt = existing.ExpiresAt
+			}
+			primaryCode := c.PrimaryCode
+			if primaryCode == "" {
+				primaryCode = existing.PrimaryCode
+			}
+			title := c.Title
+			if title == "" {
+				title = existing.Title
+			}
+			if _, e = tx.ExecContext(ctx, "UPDATE flash_cards SET category=?,title=?,primary_code=?,detail=?,source=?,updated_at=?,expires_at=? WHERE id=?", c.Category, title, primaryCode, mergedDetail, c.Source, t, expiresAt, existing.ID); e != nil {
+				return FlashCard{}, e
+			}
+			if e = audit(ctx, tx, actor, "flash_upsert", c.Category, "updated"); e != nil {
+				return FlashCard{}, e
+			}
+			if e = tx.Commit(); e != nil {
+				return FlashCard{}, e
+			}
+			existing.Category = c.Category
+			existing.Title = title
+			existing.PrimaryCode = primaryCode
+			existing.Detail = mergedDetail
+			existing.Source = c.Source
+			existing.UpdatedAt = t
+			existing.ExpiresAt = expiresAt
+			return existing, nil
+		}
+		if !errors.Is(e, ErrNotFound) {
+			return FlashCard{}, e
+		}
+	}
+	var count int
+	if e = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM flash_cards WHERE expires_at>?", t).Scan(&count); e != nil {
+		return FlashCard{}, e
+	}
+	if count >= MaxActiveFlashCards {
+		return FlashCard{}, ErrCardLimit
+	}
+	c.ID = uuid.NewString()
+	c.CreatedAt = t
+	c.UpdatedAt = t
+	if _, e = tx.ExecContext(ctx, "INSERT INTO flash_cards("+flashCols+") VALUES(?,?,?,?,?,?,?,?,?,?)", c.ID, c.DedupeKey, c.Category, c.Title, c.PrimaryCode, c.Detail, c.Source, c.CreatedAt, c.UpdatedAt, c.ExpiresAt); e != nil {
+		return FlashCard{}, e
+	}
+	if e = audit(ctx, tx, actor, "flash_upsert", c.Category, "created"); e != nil {
+		return FlashCard{}, e
+	}
+	if e = tx.Commit(); e != nil {
+		return FlashCard{}, e
+	}
+	return c, nil
+}
+func (s *Store) ListActiveFlashCards(ctx context.Context, now time.Time) ([]FlashCard, error) {
+	rows, e := s.db.QueryContext(ctx, "SELECT "+flashCols+" FROM flash_cards WHERE expires_at>? ORDER BY updated_at DESC, created_at DESC LIMIT ?", now.Unix(), MaxActiveFlashCards)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := []FlashCard{}
+	for rows.Next() {
+		c, e := scanFlashCard(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+func (s *Store) DeleteFlashCard(ctx context.Context, id, actor string) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	r, e := tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE id=?", id)
+	if e != nil {
+		return e
+	}
+	n, e := r.RowsAffected()
+	if e != nil {
+		return e
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if e = audit(ctx, tx, actor, "flash_delete", id, "ok"); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (s *Store) DeleteFlashCardByDedupe(ctx context.Context, dedupeKey, actor string) (int64, error) {
+	if strings.TrimSpace(dedupeKey) == "" {
+		return 0, nil
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return 0, e
+	}
+	defer tx.Rollback()
+	r, e := tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE dedupe_key=?", dedupeKey)
+	if e != nil {
+		return 0, e
+	}
+	n, e := r.RowsAffected()
+	if e != nil {
+		return 0, e
+	}
+	if n > 0 {
+		if e = audit(ctx, tx, actor, "flash_delete_dedupe", dedupeKey, "ok"); e != nil {
+			return 0, e
+		}
+	}
+	return n, tx.Commit()
+}
+func (s *Store) GetMeta(ctx context.Context, key string) (string, error) {
+	var v string
+	e := s.db.QueryRowContext(ctx, "SELECT value FROM meta WHERE key=?", key).Scan(&v)
+	if errors.Is(e, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return v, e
+}
+func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+	_, e := s.db.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value)
+	return e
+}
+
 // Cleanup never deletes a pending operation; terminal records remain at least
 // the configured window. Audit retention is bounded without deleting recent records.
 func (s *Store) Cleanup(ctx context.Context, now time.Time) error {
@@ -518,6 +828,9 @@ func (s *Store) Cleanup(ctx context.Context, now time.Time) error {
 	}
 	defer tx.Rollback()
 	if _, e = tx.ExecContext(ctx, "DELETE FROM operations WHERE status!='pending' AND expires_at<=?", now.Unix()); e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE expires_at<=?", now.Unix()); e != nil {
 		return e
 	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM audit_logs WHERE ts<?", now.Add(-30*24*time.Hour).Unix()); e != nil {

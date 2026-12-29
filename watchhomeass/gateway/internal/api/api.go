@@ -78,18 +78,24 @@ func (l *limiter) Allow(key string, limit int, now time.Time) bool {
 	return true
 }
 
+type MailSyncer interface {
+	SyncStatus() any
+	TriggerSync(context.Context) (any, error)
+}
+
 type Server struct {
-	store    *store.Store
-	backend  Backend
-	cfgMu    sync.RWMutex
-	cfg      config.Config
-	revision int64
-	mutation sync.Mutex        // serializes dispatch/reload/revocation; no DB transaction held over network.
-	active   map[string]string // physical target -> request ID while outcome is pending.
-	limiter  limiter
-	ctx      context.Context
-	cancel   context.CancelFunc
-	workers  sync.WaitGroup
+	store      *store.Store
+	backend    Backend
+	mailSyncer MailSyncer
+	cfgMu      sync.RWMutex
+	cfg        config.Config
+	revision   int64
+	mutation   sync.Mutex        // serializes dispatch/reload/revocation; no DB transaction held over network.
+	active     map[string]string // physical target -> request ID while outcome is pending.
+	limiter    limiter
+	ctx        context.Context
+	cancel     context.CancelFunc
+	workers    sync.WaitGroup
 }
 
 func New(s *store.Store, c config.Config, b Backend) (*Server, error) {
@@ -106,6 +112,11 @@ func New(s *store.Store, c config.Config, b Backend) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{store: s, backend: b, cfg: c, revision: rev, active: map[string]string{}, ctx: ctx, cancel: cancel}, nil
 }
+func (s *Server) SetMailSyncer(m MailSyncer) {
+	s.mutation.Lock()
+	s.mailSyncer = m
+	s.mutation.Unlock()
+}
 func (s *Server) Close() { s.mutation.Lock(); s.cancel(); s.mutation.Unlock(); s.workers.Wait() }
 func (s *Server) Config() (config.Config, int64) {
 	s.cfgMu.RLock()
@@ -120,7 +131,7 @@ func (s *Server) Reload(ctx context.Context, c config.Config) error {
 	defer s.mutation.Unlock()
 	old, _ := s.Config()
 	// Listener and provider connection settings require service restart in M0.
-	if old.Server.Listen != c.Server.Listen || old.Server.TLSCert != c.Server.TLSCert || old.Server.TLSKey != c.Server.TLSKey || old.HA != c.HA {
+	if old.Server.Listen != c.Server.Listen || old.Server.TLSCert != c.Server.TLSCert || old.Server.TLSKey != c.Server.TLSKey || old.HA != c.HA || old.Mail163 != c.Mail163 {
 		return errors.New("listener/provider changes require restart")
 	}
 	rev, e := s.store.Revision(ctx, c.Hash())
@@ -148,14 +159,26 @@ func (s *Server) grants(ids []string) (store.Grants, error) {
 	return out, nil
 }
 func (s *Server) CreateCode(ctx context.Context, ids []string) (string, error) {
+	return s.CreateCodeWithRole(ctx, store.RoleWatch, ids)
+}
+func (s *Server) CreateCodeWithRole(ctx context.Context, role string, ids []string) (string, error) {
 	s.mutation.Lock()
 	defer s.mutation.Unlock()
-	g, e := s.grants(ids)
-	if e != nil {
-		return "", e
+	if !store.ValidRole(role) {
+		return "", store.ErrForbidden
+	}
+	var g store.Grants
+	if role == store.RoleWatch {
+		var e error
+		g, e = s.grants(ids)
+		if e != nil {
+			return "", e
+		}
+	} else {
+		g = store.Grants{}
 	}
 	c, _ := s.Config()
-	return s.store.CreateCode(ctx, g, c.Server.PairTTL, time.Now())
+	return s.store.CreateCodeWithRole(ctx, role, g, c.Server.PairTTL, time.Now())
 }
 func (s *Server) Grant(ctx context.Context, device string, ids []string) error {
 	s.mutation.Lock()
@@ -207,6 +230,10 @@ func (s *Server) storeError(w http.ResponseWriter, e error) {
 		s.fail(w, 404, "not_found")
 	case errors.Is(e, store.ErrPair):
 		s.fail(w, 403, "pair_invalid_or_locked")
+	case errors.Is(e, store.ErrInvalidCard):
+		s.fail(w, 400, "invalid_flash_card")
+	case errors.Is(e, store.ErrCardLimit):
+		s.fail(w, 429, "flash_card_limit_reached")
 	default:
 		s.fail(w, 503, "storage_unavailable")
 	}
@@ -345,9 +372,48 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case path == "/watch/v1/dashboard" && r.Method == http.MethodGet:
 		d, ok := s.authenticate(w, r)
-		if ok {
-			s.dashboard(w, r, d)
+		if !ok {
+			return
 		}
+		if d.Role != store.RoleWatch {
+			s.fail(w, 403, "forbidden")
+			return
+		}
+		s.dashboard(w, r, d)
+		return
+	case path == "/watch/v1/cards" && r.Method == http.MethodGet:
+		_, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		s.listCards(w, r)
+		return
+	case path == "/watch/v1/cards" && r.Method == http.MethodPost:
+		d, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if d.Role != store.RolePhone {
+			s.fail(w, 403, "forbidden")
+			return
+		}
+		s.upsertCard(w, r, d)
+		return
+	case strings.HasPrefix(path, "/watch/v1/cards/") && r.Method == http.MethodDelete:
+		id := strings.TrimPrefix(path, "/watch/v1/cards/")
+		if !uuidV4(id) {
+			s.fail(w, 404, "not_found")
+			return
+		}
+		d, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		if e := s.store.DeleteFlashCard(r.Context(), id, d.ID); e != nil {
+			s.storeError(w, e)
+			return
+		}
+		s.write(w, 200, response{"ok": true})
 		return
 	case strings.HasPrefix(path, "/watch/v1/actions/") && r.Method == http.MethodPost:
 		id := strings.TrimPrefix(path, "/watch/v1/actions/")
@@ -356,9 +422,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d, ok := s.authenticate(w, r)
-		if ok {
-			s.action(w, r, d, id)
+		if !ok {
+			return
 		}
+		if d.Role != store.RoleWatch {
+			s.fail(w, 403, "forbidden")
+			return
+		}
+		s.action(w, r, d, id)
 		return
 	case strings.HasPrefix(path, "/watch/v1/operations/") && r.Method == http.MethodGet:
 		request := strings.TrimPrefix(path, "/watch/v1/operations/")
@@ -368,6 +439,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		d, ok := s.authenticate(w, r)
 		if !ok {
+			return
+		}
+		if d.Role != store.RoleWatch {
+			s.fail(w, 403, "forbidden")
 			return
 		}
 		o, e := s.store.Operation(r.Context(), d.ID, request)
@@ -409,7 +484,110 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, e)
 		return
 	}
-	s.write(w, 200, response{"deviceId": d.ID, "deviceToken": token, "expiresAt": d.ExpiresAt, "revision": rev})
+	s.write(w, 200, response{"deviceId": d.ID, "deviceToken": token, "role": d.Role, "expiresAt": d.ExpiresAt, "revision": rev})
+}
+
+type flashCardWire struct {
+	ID          string `json:"id"`
+	Category    string `json:"category"`
+	Title       string `json:"title"`
+	PrimaryCode string `json:"primaryCode"`
+	Detail      string `json:"detail,omitempty"`
+	Source      string `json:"source"`
+	ExpiresAt   int64  `json:"expiresAt"`
+	UpdatedAt   string `json:"updatedAt"`
+}
+
+func toFlashCardWire(c store.FlashCard) flashCardWire {
+	return flashCardWire{
+		ID:          c.ID,
+		Category:    c.Category,
+		Title:       c.Title,
+		PrimaryCode: c.PrimaryCode,
+		Detail:      c.Detail,
+		Source:      c.Source,
+		ExpiresAt:   c.ExpiresAt,
+		UpdatedAt:   time.Unix(c.UpdatedAt, 0).UTC().Format(time.RFC3339),
+	}
+}
+func (s *Server) activeFlashCardsWire(ctx context.Context) []flashCardWire {
+	cards, err := s.store.ListActiveFlashCards(ctx, time.Now())
+	if err != nil {
+		return []flashCardWire{}
+	}
+	out := make([]flashCardWire, 0, len(cards))
+	for _, c := range cards {
+		out = append(out, toFlashCardWire(c))
+	}
+	return out
+}
+func (s *Server) listCards(w http.ResponseWriter, r *http.Request) {
+	cards, err := s.store.ListActiveFlashCards(r.Context(), time.Now())
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	out := make([]flashCardWire, 0, len(cards))
+	for _, c := range cards {
+		out = append(out, toFlashCardWire(c))
+	}
+	s.write(w, 200, response{"flashCards": out})
+}
+func (s *Server) upsertCard(w http.ResponseWriter, r *http.Request, d store.Device) {
+	var req struct {
+		DedupeKey   string `json:"dedupeKey,omitempty"`
+		Category    string `json:"category"`
+		Title       string `json:"title"`
+		PrimaryCode string `json:"primaryCode"`
+		Detail      string `json:"detail,omitempty"`
+		Source      string `json:"source,omitempty"`
+		TTLSec      int64  `json:"ttlSec,omitempty"`
+		ExpiresAt   int64  `json:"expiresAt,omitempty"`
+	}
+	if decode(w, r, &req) != nil {
+		s.fail(w, 400, "invalid_flash_card")
+		return
+	}
+	src := req.Source
+	if src == "" {
+		src = "phone_auto"
+	}
+	if src != "phone_auto" && src != "phone_share" {
+		s.fail(w, 400, "invalid_flash_card")
+		return
+	}
+	now := time.Now()
+	expiresAt := req.ExpiresAt
+	if expiresAt == 0 {
+		ttl := req.TTLSec
+		if ttl == 0 {
+			switch req.Category {
+			case "parcel":
+				ttl = 72 * 3600
+			default:
+				ttl = 24 * 3600
+			}
+		}
+		if ttl < 60 || ttl > store.MaxFlashCardTTLSec {
+			s.fail(w, 400, "invalid_flash_card")
+			return
+		}
+		expiresAt = now.Unix() + ttl
+	}
+	saved, err := s.store.UpsertFlashCard(r.Context(), store.FlashCard{
+		DedupeKey:   req.DedupeKey,
+		Category:    req.Category,
+		Title:       req.Title,
+		PrimaryCode: req.PrimaryCode,
+		Detail:      req.Detail,
+		Source:      src,
+		ExpiresAt:   expiresAt,
+	}, d.ID, now)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	s.write(w, 200, response{"card": toFlashCardWire(saved)})
 }
 
 type card struct {
@@ -477,7 +655,8 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, d store.Devic
 		}(j)
 	}
 	wg.Wait()
-	s.write(w, 200, response{"revision": rev, "staleAfterSec": c.Server.StaleAfter, "updatedAt": time.Now().UTC().Format(time.RFC3339), "groups": groups})
+	flashCards := s.activeFlashCardsWire(r.Context())
+	s.write(w, 200, response{"revision": rev, "staleAfterSec": c.Server.StaleAfter, "updatedAt": time.Now().UTC().Format(time.RFC3339), "groups": groups, "flashCards": flashCards})
 }
 
 type actionReq struct {

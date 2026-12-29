@@ -101,6 +101,13 @@ func serve(args []string) error {
 		return errors.New("cannot initialize gateway")
 	}
 	defer s.Close()
+	mailSyncer, e := providers.NewMail163Syncer(c.Mail163, filepath.Dir(*cfgPath), st, nil)
+	if e != nil {
+		return errors.New("cannot initialize 163 mail syncer")
+	}
+	if mailSyncer != nil {
+		s.SetMailSyncer(mailSyncer)
+	}
 	if stat, e := os.Lstat(socket); e == nil {
 		if stat.Mode()&os.ModeSocket == 0 {
 			return errors.New("admin socket path exists and is not a socket")
@@ -139,6 +146,28 @@ func serve(args []string) error {
 	go func() { errs <- pubServer.Serve(public) }()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if mailSyncer != nil {
+		go func() {
+			first := time.NewTimer(10 * time.Second)
+			defer first.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-first.C:
+				_, _ = mailSyncer.SyncNow(ctx)
+			}
+			mt := time.NewTicker(mailSyncer.PollInterval())
+			defer mt.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-mt.C:
+					_, _ = mailSyncer.SyncNow(ctx)
+				}
+			}
+		}()
+	}
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
 	fmt.Fprintln(os.Stderr, "watch-gateway M1 ready")

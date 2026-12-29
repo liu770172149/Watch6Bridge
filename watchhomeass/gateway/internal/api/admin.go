@@ -27,18 +27,59 @@ func (s *Server) AdminHandler(configPath string) http.Handler {
 			s.write(w, 200, response{"devices": d})
 		case r.Method == "POST" && r.URL.Path == "/admin/pair-codes":
 			var req struct {
+				Role  string   `json:"role,omitempty"`
 				Items []string `json:"items"`
 			}
 			if decode(w, r, &req) != nil {
 				s.fail(w, 400, "invalid_items")
 				return
 			}
-			code, e := s.CreateCode(r.Context(), req.Items)
+			role := req.Role
+			if role == "" {
+				role = "watch"
+			}
+			code, e := s.CreateCodeWithRole(r.Context(), role, req.Items)
 			if e != nil {
 				s.storeError(w, e)
 				return
 			}
-			s.write(w, 200, response{"pairCode": code})
+			s.write(w, 200, response{"pairCode": code, "role": role})
+		case r.Method == "GET" && r.URL.Path == "/admin/cards":
+			s.listCards(w, r)
+		case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/admin/cards/"):
+			id := strings.TrimPrefix(r.URL.Path, "/admin/cards/")
+			if !uuidV4(id) {
+				s.fail(w, 404, "not_found")
+				return
+			}
+			if e := s.store.DeleteFlashCard(r.Context(), id, "admin"); e != nil {
+				s.storeError(w, e)
+				return
+			}
+			s.write(w, 200, response{"ok": true})
+		case r.Method == "GET" && r.URL.Path == "/admin/mail163/status":
+			s.mutation.Lock()
+			ms := s.mailSyncer
+			s.mutation.Unlock()
+			if ms == nil {
+				s.write(w, 200, response{"mail163": map[string]any{"enabled": false, "lastResult": "disabled"}})
+				return
+			}
+			s.write(w, 200, response{"mail163": ms.SyncStatus()})
+		case r.Method == "POST" && r.URL.Path == "/admin/mail163/sync":
+			s.mutation.Lock()
+			ms := s.mailSyncer
+			s.mutation.Unlock()
+			if ms == nil {
+				s.fail(w, 409, "mail163_disabled")
+				return
+			}
+			st, err := ms.TriggerSync(r.Context())
+			if err != nil {
+				s.write(w, 502, response{"code": "mail163_sync_failed", "mail163": st})
+				return
+			}
+			s.write(w, 200, response{"ok": true, "mail163": st})
 		case r.Method == "POST" && r.URL.Path == "/admin/reload":
 			c, e := config.Load(configPath)
 			if e != nil {

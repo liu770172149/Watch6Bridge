@@ -7,6 +7,18 @@ export type RiskLevel = 'readonly' | 'low' | 'medium';
 export type OperationStatus = 'pending' | 'succeeded' | 'failed' | 'unknown';
 export type CardActionDecision = 'ignore' | 'refresh_first' | 'dispatch_low' | 'require_hold';
 export type ErrorScene = 'health' | 'pair' | 'dashboard' | 'action' | 'unpair';
+export type FlashCardCategory = 'parcel' | 'train' | 'movie' | 'hospital' | 'note';
+
+export interface FlashCard {
+  id: string;
+  category: FlashCardCategory;
+  title: string;
+  primaryCode: string;
+  detail: string;
+  source: string;
+  expiresAt: number;
+  updatedAt: string;
+}
 
 export interface StoredCredential {
   serverUrl: string;
@@ -67,6 +79,7 @@ export interface DashboardData {
   staleAfterSec: number;
   updatedAt: string;
   groups: CardGroup[];
+  flashCards?: FlashCard[];
 }
 
 export interface OperationData {

@@ -1,0 +1,308 @@
+package io.github.liu770172149.watchflash
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import io.github.liu770172149.watchflash.capture.FlashDispatcher
+import io.github.liu770172149.watchflash.data.AppPrefs
+import io.github.liu770172149.watchflash.data.PhoneCredential
+import io.github.liu770172149.watchflash.net.GatewayApi
+import io.github.liu770172149.watchflash.net.RemoteFlashCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    private val permLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = AppPrefs(this)
+        setContent {
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    MainScreen(
+                        prefs = prefs,
+                        onRequestRuntimePerms = { requestRuntimePermissions() },
+                        onOpenNotificationAccess = {
+                            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        },
+                        hasSmsPermission = {
+                            checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun requestRuntimePermissions() {
+        val reqs = mutableListOf(Manifest.permission.RECEIVE_SMS)
+        if (Build.VERSION.SDK_INT >= 33) {
+            reqs.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        permLauncher.launch(reqs.toTypedArray())
+    }
+}
+
+@Composable
+private fun MainScreen(
+    prefs: AppPrefs,
+    onRequestRuntimePerms: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
+    hasSmsPermission: () -> Boolean
+) {
+    val scope = rememberCoroutineScope()
+    val logs by FlashDispatcher.logs.collectAsState()
+
+    var cred by remember { mutableStateOf(prefs.loadCredential()) }
+    var serverUrl by remember { mutableStateOf(prefs.lastServerUrl) }
+    var pairCode by remember { mutableStateOf("") }
+    var statusText by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var cards by remember { mutableStateOf<List<RemoteFlashCard>>(emptyList()) }
+
+    var notifyOn by remember { mutableStateOf(prefs.notifyCaptureEnabled) }
+    var smsOn by remember { mutableStateOf(prefs.smsCaptureEnabled) }
+    var mirrorOn by remember { mutableStateOf(prefs.watchMirrorNotifyEnabled) }
+
+    fun refreshCards() {
+        val c = cred ?: return
+        scope.launch {
+            busy = true
+            try {
+                cards = withContext(Dispatchers.IO) { GatewayApi.listCards(c.serverUrl, c.deviceToken) }
+                statusText = "已同步 ${cards.size} 张活跃闪卡"
+            } catch (e: Exception) {
+                statusText = e.message ?: "刷新失败"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    LaunchedEffect(cred) {
+        if (cred != null) refreshCards()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("腕上闪卡 · 手机伴侣", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "自动提取快递取件码、12306 行程/检票口、影票与候诊提醒并推送到飞牛网关；硬编码拦截所有验证码/银行/支付短信，零原文上传。",
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        if (statusText.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(statusText, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("1. 飞牛网关配对（仅闪卡角色）", style = MaterialTheme.typography.titleMedium)
+                if (cred == null) {
+                    OutlinedTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it },
+                        label = { Text("公网 HTTPS 域名（如 https://gw.example.com）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pairCode,
+                        onValueChange = { pairCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                        label = { Text("6 位手机闪卡配对码") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        enabled = !busy && pairCode.length == 6,
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                try {
+                                    val normalized = GatewayApi.normalizeHttpsOrigin(serverUrl)
+                                    val res = withContext(Dispatchers.IO) {
+                                        GatewayApi.pair(normalized, pairCode, prefs.getOrCreateClientId(), Build.MODEL ?: "Android")
+                                    }
+                                    val saved = PhoneCredential(normalized, res.gatewayId, res.deviceId, res.deviceToken)
+                                    prefs.saveCredential(saved)
+                                    cred = saved
+                                    pairCode = ""
+                                    statusText = "配对成功（仅闪卡权限）"
+                                } catch (e: Exception) {
+                                    statusText = e.message ?: "配对失败"
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }
+                    ) { Text(if (busy) "配对中…" else "配对飞牛网关") }
+                } else {
+                    Text("已连接：${cred!!.serverUrl}", style = MaterialTheme.typography.bodyMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !busy, onClick = { refreshCards() }) { Text("刷新闪卡") }
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                val current = cred ?: return@OutlinedButton
+                                scope.launch {
+                                    busy = true
+                                    try {
+                                        withContext(Dispatchers.IO) {
+                                            runCatching { GatewayApi.unpair(current.serverUrl, current.deviceToken) }
+                                        }
+                                        prefs.clearCredential()
+                                        cred = null
+                                        cards = emptyList()
+                                        statusText = "已解除配对并清除本机令牌"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
+                        ) { Text("解除配对") }
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("2. 自动监听与权限设置", style = MaterialTheme.typography.titleMedium)
+                ToggleRow("白名单 App 通知监听（菜鸟/丰巢/12306 等）", notifyOn) {
+                    notifyOn = it; prefs.notifyCaptureEnabled = it
+                }
+                ToggleRow("短信自动监听（取件码/影票/医院短信）", smsOn) {
+                    smsOn = it; prefs.smsCaptureEnabled = it
+                }
+                ToggleRow("推送后发本地通知（经运动健康弹到手表表盘）", mirrorOn) {
+                    mirrorOn = it; prefs.watchMirrorNotifyEnabled = it
+                }
+                Text(
+                    "通知服务：${if (FlashDispatcher.listenerConnected) "已连接" else "未连接"} ｜ 短信权限：${if (hasSmsPermission()) "已授予" else "未授予"}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onOpenNotificationAccess) { Text("通知读取权限") }
+                    OutlinedButton(onClick = onRequestRuntimePerms) { Text("短信/通知权限") }
+                }
+                Text(
+                    "ColorOS 16 提示：首次需在「应用信息 → 右上角 → 允许受限设置」放开权限，并在耗电管理中允许后台运行。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
+        if (cred != null) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("3. 当前活跃闪卡（${cards.size}）", style = MaterialTheme.typography.titleMedium)
+                    if (cards.isEmpty()) {
+                        Text("暂无活跃闪卡。可在任意 App 选中文字点「分享 → 发到手表闪卡」手动推送。", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        for (card in cards) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${card.title} · ${card.primaryCode}", style = MaterialTheme.typography.titleSmall)
+                                    if (card.detail.isNotEmpty()) {
+                                        Text(card.detail, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = {
+                                        val c = cred ?: return@OutlinedButton
+                                        scope.launch {
+                                            busy = true
+                                            try {
+                                                withContext(Dispatchers.IO) { GatewayApi.deleteCard(c.serverUrl, c.deviceToken, card.id) }
+                                                refreshCards()
+                                            } catch (e: Exception) {
+                                                statusText = e.message ?: "删除失败"
+                                                busy = false
+                                            }
+                                        }
+                                    }
+                                ) { Text("销毁") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (logs.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("最近脱敏解析记录（不含原文）", style = MaterialTheme.typography.titleSmall)
+                    for (item in logs.take(8)) {
+                        Text("${item.time} [${item.channel}] ${item.outcome}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

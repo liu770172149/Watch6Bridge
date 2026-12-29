@@ -1,0 +1,65 @@
+package io.github.liu770172149.watchflash.parser
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FlashCardParserTest {
+    @Test
+    fun blocksOtpAndBankingMessages() {
+        assertTrue(SensitiveFilter.isBlocked("短信", "【某银行】您尾号1234的银行卡支出100.00元"))
+        assertTrue(SensitiveFilter.isBlocked("通知", "您的登录验证码是 654321，5分钟内有效"))
+        assertTrue(SensitiveFilter.isBlocked("Security", "Your OTP is 889900"))
+        assertNull(FlashCardParser.parseAuto("短信", "【菜鸟】登录验证码 445566 请勿泄露"))
+        assertNull(FlashCardParser.buildManualShareCard("测试", "支付密码 123456", 3600L))
+    }
+
+    @Test
+    fun parsesParcelPickupCodesWithoutFalseBlock() {
+        assertFalse(SensitiveFilter.isBlocked("菜鸟驿站", "凭取件码 12-3-4567 到东门驿站取件"))
+        val c1 = FlashCardParser.parseAuto("菜鸟驿站", "您的包裹已到菜鸟驿站，凭取件码 12-3-4567 领取")
+        assertNotNull(c1)
+        assertEquals("parcel", c1!!.category)
+        assertEquals("12-3-4567", c1.primaryCode)
+        assertEquals(FlashCardParser.TTL_PARCEL_SEC, c1.ttlSec)
+
+        val c2 = FlashCardParser.parseAuto("丰巢", "【丰巢快递柜】请凭取件码 87654321 取件")
+        assertNotNull(c2)
+        assertEquals("parcel", c2!!.category)
+        assertEquals("87654321", c2.primaryCode)
+    }
+
+    @Test
+    fun parsesTrainMovieAndHospitalNotices() {
+        val train = FlashCardParser.parseAuto("铁路12306", "2026年12月30日G1234次，上海虹桥站开往杭州东站，14:20开，05车08F号，检票口A3")
+        assertNotNull(train)
+        assertEquals("train", train!!.category)
+        assertEquals("train:2026-12-30:G1234", train.dedupeKey)
+        assertEquals("05车08F", train.primaryCode)
+        assertTrue(train.detail.contains("检票口A3"))
+
+        val movie = FlashCardParser.parseAuto("猫眼电影", "购票成功：万达影城 6号厅5排8座，取票码：AB123456")
+        assertNotNull(movie)
+        assertEquals("movie", movie!!.category)
+        assertEquals("AB123456", movie.primaryCode)
+
+        val hospital = FlashCardParser.parseAuto("市一医院", "候诊提醒：内科2诊室，就诊号A028，您前面还有3人等待")
+        assertNotNull(hospital)
+        assertEquals("hospital", hospital!!.category)
+        assertEquals("前方3人", hospital.primaryCode)
+    }
+
+    @Test
+    fun buildsManualShareCardWithLengthLimit() {
+        val longText = "a".repeat(80)
+        val card = FlashCardParser.buildManualShareCard("备忘", longText, 7200L)
+        assertNotNull(card)
+        assertEquals("note", card!!.category)
+        assertEquals("phone_share", card.source)
+        assertEquals(60, card.primaryCode.length)
+        assertEquals(7200L, card.ttlSec)
+    }
+}

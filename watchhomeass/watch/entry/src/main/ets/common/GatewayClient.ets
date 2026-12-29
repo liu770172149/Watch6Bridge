@@ -242,6 +242,26 @@ export class GatewayClient {
     return parseDashboardResponse(res.body);
   }
 
+  async deleteFlashCard(serverUrl: string, token: string, cardId: string): Promise<void> {
+    if (!isUuidV4(cardId)) {
+      throw new GatewayApiError(400, 'invalid_card_id', '', false, '闪卡标识无效');
+    }
+    const base: string = normalizeServerUrl(serverUrl);
+    const headers: Record<string, string> = {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/json'
+    };
+    // Write endpoint: strictly 0 automatic retries.
+    const res: RawHttpResult = await this.sendOnce(
+      `${base}/watch/v1/cards/${encodeURIComponent(cardId)}`,
+      http.RequestMethod.DELETE,
+      headers
+    );
+    if (res.status !== 200 && res.status !== 404) {
+      throw this.toHttpError(res);
+    }
+  }
+
   async executeAction(
     serverUrl: string,
     token: string,

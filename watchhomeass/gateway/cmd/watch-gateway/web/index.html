@@ -11,7 +11,7 @@
  <div><small>持久化目录</small><strong id="directory">—</strong></div>
  <div><small>服务操作</small><button id="refresh">刷新状态</button> <button id="restart">重启网关</button></div>
 </section>
-<nav aria-label="配置页面"><button data-tab="network" class="active">网络与反代</button><button data-tab="home">Home Assistant</button><button data-tab="items">监控与控制</button><button data-tab="pair">手表设备</button><button data-tab="advanced">高级选项</button></nav>
+<nav aria-label="配置页面"><button data-tab="network" class="active">网络与反代</button><button data-tab="home">Home Assistant</button><button data-tab="items">监控与控制</button><button data-tab="flash">临时闪卡与163</button><button data-tab="pair">配对设备</button><button data-tab="advanced">高级选项</button></nav>
 <div id="sections">
 <section id="network" class="panel">
 <h2>转发端口与 Lucky 反代</h2><p>只需设置供 Lucky 转发使用的端口号（默认 8765，范围 1024–65535）。网关仅接受局域网私网与本机访问，自动拒绝直接公网 IP 连接，无需填写监听 IP 或 Lucky 私网 IP。</p>
@@ -36,11 +36,20 @@
 <div id="ha-entities-status" class="ha-banner"></div>
 <div id="groups"></div>
 </section>
+<section id="flash" class="panel" hidden>
+<h2>163 邮箱（12306 高铁自动同步）</h2><p>通过 163 IMAP TLS 只读扫描近 7 天 12306 购票/改签/退票邮件，每 5 分钟同步一次，不修改邮件已读状态。授权码以 0600 私有文件存储，不可回显。</p>
+<label class="inline"><input type="checkbox" id="mail163-enabled">启用 163 邮箱自动同步 12306 行程</label>
+<div id="mail163-fields" class="grid"></div>
+<label>163 IMAP 专用授权码<input id="mail163-password" type="password" autocomplete="new-password" placeholder="留空保留已配置的授权码"></label><p id="mail163-state" class="muted"></p>
+<div class="btn-row"><button id="mail163-sync" type="button">立即同步 12306 邮件</button><span id="mail163-status" class="muted"></span></div>
+<h2>当前活跃闪卡</h2><p>展示来自手机伴侣或 163 邮箱且未过期的临时闪卡。手表端单击确认即可销毁，也可在此手动清理。</p>
+<button id="cards-refresh" type="button">刷新闪卡</button><div id="flash-cards"></div>
+</section>
 <section id="pair" class="panel" hidden>
-<h2>手表配对</h2><p>选择此手表可访问的项目，生成一次性六位配对码。不要公开分享，M2 手表客户端安装后输入配对码。</p>
+<h2>设备配对</h2><p>手表需先勾选允许访问的家居/NAS 项目再生成手表配对码；手机闪卡伴侣使用独立角色，仅能推送与管理临时闪卡，无法控制家居或 WOL。</p>
 <div id="pair-items" class="choices"></div>
-<button id="pair-create" class="primary">生成配对码</button><div id="pair-code" role="status"></div>
-<h2>已配对设备</h2><p>可修改授权或撤销设备。改变控制对象后请手动重新授权。</p><button id="devices-refresh">刷新设备</button><div id="devices"></div>
+<div class="btn-row"><button id="pair-create" class="primary">生成手表配对码</button><button id="pair-phone-create" type="button">生成手机闪卡配对码（仅闪卡权限）</button></div><div id="pair-code" role="status"></div>
+<h2>已配对设备</h2><p>可修改手表授权或撤销任意设备。改变控制对象后请手动重新授权。</p><button id="devices-refresh">刷新设备</button><div id="devices"></div>
 </section>
 <section id="advanced" class="panel" hidden><h2>高级选项</h2><p>默认值适合一般使用。修改配置会安全重启网关；已有配对、授权及操作记录保留。</p><div id="advanced-fields" class="grid"></div></section>
 </div>

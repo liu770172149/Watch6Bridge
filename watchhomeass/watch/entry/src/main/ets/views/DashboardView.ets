@@ -1,5 +1,5 @@
 import { appController } from '../common/AppController';
-import { CardGroup, CardItem } from '../protocol/Models';
+import { CardGroup, CardItem, FlashCard } from '../protocol/Models';
 import {
   HOLD_DURATION_MS,
   HOLD_SLIDE_CANCEL_VP,
@@ -7,6 +7,30 @@ import {
 } from '../protocol/StateMachine';
 
 const HOLD_STEP_MS: number = 40;
+
+function flashRenderKey(card: FlashCard): string {
+  return `${card.id}|${card.category}|${card.title}|${card.primaryCode}|${card.detail}|${card.expiresAt}`;
+}
+
+function flashCategoryLabel(category: string): string {
+  switch (category) {
+    case 'parcel': return '快递';
+    case 'train': return '高铁';
+    case 'movie': return '电影';
+    case 'hospital': return '医院';
+    default: return '闪卡';
+  }
+}
+
+function flashAccentColor(category: string): string {
+  switch (category) {
+    case 'parcel': return '#38BDF8';
+    case 'train': return '#34D399';
+    case 'movie': return '#F472B6';
+    case 'hospital': return '#FBBF24';
+    default: return '#A78BFA';
+  }
+}
 
 function cardRenderKey(item: CardItem): string {
   return `${item.id}|${item.type}|${item.title}|${item.icon}|${item.risk}|${item.available ? '1' : '0'}|${item.state}|${item.subtitle}`;
@@ -23,6 +47,7 @@ function groupRenderKey(group: CardGroup): string {
 @Component
 export struct DashboardView {
   @StorageProp('groups') groups: CardGroup[] = [];
+  @StorageProp('flashCards') flashCards: FlashCard[] = [];
   @StorageProp('lastSyncText') lastSyncText: string = '--:--:--';
   @StorageProp('dashboardStale') dashboardStale: boolean = false;
   @StorageProp('hasSyncedOnce') hasSyncedOnce: boolean = false;
@@ -39,6 +64,8 @@ export struct DashboardView {
   @State holdProgress: number = 0;
   @State confirmClearPending: boolean = false;
   @State clearingPending: boolean = false;
+  @State confirmingFlash: FlashCard | null = null;
+  @State deletingFlash: boolean = false;
 
   private listScroller: Scroller = new Scroller();
   private crownAccum: number = 0;
@@ -53,10 +80,26 @@ export struct DashboardView {
   aboutToDisappear(): void {
     this.cancelHold();
     this.confirmClearPending = false;
+    this.confirmingFlash = null;
   }
 
   onCancelHold(): void {
     this.cancelHold();
+    this.confirmingFlash = null;
+  }
+
+  private async confirmDeleteFlash(): Promise<void> {
+    const target: FlashCard | null = this.confirmingFlash;
+    if (target === null || this.deletingFlash) {
+      return;
+    }
+    this.deletingFlash = true;
+    try {
+      await appController.deleteFlashCard(target.id);
+    } finally {
+      this.deletingFlash = false;
+      this.confirmingFlash = null;
+    }
   }
 
   onPendingChanged(): void {
@@ -309,206 +352,334 @@ export struct DashboardView {
     })
   }
 
+  @Builder
+  renderFlashCard(card: FlashCard) {
+    Column({ space: 4 }) {
+      Row({ space: 6 }) {
+        Text(flashCategoryLabel(card.category))
+          .fontSize(10)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#061214')
+          .backgroundColor(flashAccentColor(card.category))
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(8)
+
+        Text(card.title)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#E2E8F0')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Text(card.primaryCode)
+        .fontSize(22)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#FFFFFF')
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+
+      if (card.detail.length > 0) {
+        Text(card.detail)
+          .fontSize(10)
+          .fontColor('#CBD5E1')
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+    .backgroundColor('#13222E')
+    .border({ width: 1, color: '#244156' })
+    .borderRadius(18)
+    .onClick((): void => {
+      if (!this.deletingFlash) {
+        this.confirmingFlash = card;
+      }
+    })
+  }
+
   build() {
-    Column() {
-      List({ space: 8, scroller: this.listScroller }) {
-        // Top status header + manual refresh
-        ListItem() {
-          Column({ space: 6 }) {
-            Row({ space: 6 }) {
-              Row()
-                .width(7)
-                .height(7)
-                .borderRadius(4)
-                .backgroundColor(this.networkOnline ? '#1CC9A0' : '#EF4444')
-              Text(this.lastSyncText)
-                .fontSize(11)
-                .fontColor('#CBD5E1')
-              if (this.dashboardStale) {
-                Text('已过期')
-                  .fontSize(10)
-                  .fontColor('#FCD34D')
-                  .backgroundColor('#3B2F18')
-                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                  .borderRadius(6)
-              }
-              Blank()
-              Row({ space: 3 }) {
-                Image($r('app.media.icon_refresh'))
-                  .width(12)
-                  .height(12)
-                Text(this.refreshing ? '刷新中' : '刷新')
+    Stack({ alignContent: Alignment.Center }) {
+      Column() {
+        List({ space: 8, scroller: this.listScroller }) {
+          // Top status header + manual refresh
+          ListItem() {
+            Column({ space: 6 }) {
+              Row({ space: 6 }) {
+                Row()
+                  .width(7)
+                  .height(7)
+                  .borderRadius(4)
+                  .backgroundColor(this.networkOnline ? '#1CC9A0' : '#EF4444')
+                Text(this.lastSyncText)
                   .fontSize(11)
-                  .fontColor('#E2E8F0')
-              }
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-              .backgroundColor('#232933')
-              .borderRadius(12)
-              .onClick((): void => {
-                if (!this.refreshing && this.busyActionId.length === 0) {
-                  appController.refreshDashboard(true);
-                }
-              })
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            if (this.pendingUnresolved && this.busyActionId.length === 0) {
-              Column({ space: 5 }) {
-                Text('上次操作未确认 · 点击刷新核对')
-                  .fontSize(11)
-                  .fontColor('#FBBF24')
-                  .textAlign(TextAlign.Center)
-                  .width('100%')
-
-                if (!this.confirmClearPending) {
-                  Button('已核对设备，解除锁定')
-                    .fontSize(11)
+                  .fontColor('#CBD5E1')
+                if (this.dashboardStale) {
+                  Text('已过期')
+                    .fontSize(10)
                     .fontColor('#FCD34D')
                     .backgroundColor('#3B2F18')
-                    .height(28)
-                    .width('100%')
-                    .enabled(!this.refreshing && !this.clearingPending)
-                    .onClick((): void => {
-                      this.confirmClearPending = true;
-                    })
-                } else {
-                  Text('仅清除本机记录，不会重发指令')
-                    .fontSize(10)
-                    .fontColor('#CBD5E1')
+                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                    .borderRadius(6)
+                }
+                Blank()
+                Row({ space: 3 }) {
+                  Image($r('app.media.icon_refresh'))
+                    .width(12)
+                    .height(12)
+                  Text(this.refreshing ? '刷新中' : '刷新')
+                    .fontSize(11)
+                    .fontColor('#E2E8F0')
+                }
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .backgroundColor('#232933')
+                .borderRadius(12)
+                .onClick((): void => {
+                  if (!this.refreshing && this.busyActionId.length === 0) {
+                    appController.refreshDashboard(true);
+                  }
+                })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              if (this.pendingUnresolved && this.busyActionId.length === 0) {
+                Column({ space: 5 }) {
+                  Text('上次操作未确认 · 点击刷新核对')
+                    .fontSize(11)
+                    .fontColor('#FBBF24')
                     .textAlign(TextAlign.Center)
                     .width('100%')
 
-                  Row({ space: 6 }) {
-                    Button('取消')
+                  if (!this.confirmClearPending) {
+                    Button('已核对设备，解除锁定')
                       .fontSize(11)
-                      .fontColor('#E2E8F0')
-                      .backgroundColor('#272C35')
+                      .fontColor('#FCD34D')
+                      .backgroundColor('#3B2F18')
                       .height(28)
-                      .layoutWeight(1)
-                      .enabled(!this.clearingPending)
+                      .width('100%')
+                      .enabled(!this.refreshing && !this.clearingPending)
                       .onClick((): void => {
-                        this.confirmClearPending = false;
+                        this.confirmClearPending = true;
                       })
+                  } else {
+                    Text('仅清除本机记录，不会重发指令')
+                      .fontSize(10)
+                      .fontColor('#CBD5E1')
+                      .textAlign(TextAlign.Center)
+                      .width('100%')
 
-                    Button(this.clearingPending ? '解除中' : '确认解除')
-                      .fontSize(11)
-                      .fontColor('#061214')
-                      .fontWeight(FontWeight.Medium)
-                      .backgroundColor('#F59E0B')
-                      .height(28)
-                      .layoutWeight(1)
-                      .enabled(!this.clearingPending && !this.refreshing)
-                      .onClick((): void => {
-                        this.doClearPending();
-                      })
+                    Row({ space: 6 }) {
+                      Button('取消')
+                        .fontSize(11)
+                        .fontColor('#E2E8F0')
+                        .backgroundColor('#272C35')
+                        .height(28)
+                        .layoutWeight(1)
+                        .enabled(!this.clearingPending)
+                        .onClick((): void => {
+                          this.confirmClearPending = false;
+                        })
+
+                      Button(this.clearingPending ? '解除中' : '确认解除')
+                        .fontSize(11)
+                        .fontColor('#061214')
+                        .fontWeight(FontWeight.Medium)
+                        .backgroundColor('#F59E0B')
+                        .height(28)
+                        .layoutWeight(1)
+                        .enabled(!this.clearingPending && !this.refreshing)
+                        .onClick((): void => {
+                          this.doClearPending();
+                        })
+                    }
+                    .width('100%')
                   }
-                  .width('100%')
                 }
-              }
-              .width('100%')
-              .padding(8)
-              .backgroundColor('#1E1A14')
-              .borderRadius(12)
-            }
-            if (this.bannerText.length > 0) {
-              Text(this.bannerText)
-                .fontSize(11)
-                .fontColor(this.bannerColor())
-                .backgroundColor('#131820')
-                .padding({ left: 8, right: 8, top: 5, bottom: 5 })
-                .borderRadius(10)
                 .width('100%')
-                .textAlign(TextAlign.Center)
-            }
-          }
-          .width('100%')
-        }
-
-        if (this.groups.length === 0) {
-          ListItem() {
-            Column({ space: 6 }) {
-              Text(this.refreshing ? '正在同步网关状态…' : (this.hasSyncedOnce ? '暂无已授权设备' : '尚未同步到网关状态'))
-                .fontSize(13)
-                .fontColor('#CBD5E1')
-              Text(this.hasSyncedOnce ? '请在飞牛网关管理页面勾选设备并授权本手表' : '请检查网络连接后点击右上角刷新')
-                .fontSize(11)
-                .fontColor('#64748B')
-                .textAlign(TextAlign.Center)
+                .padding(8)
+                .backgroundColor('#1E1A14')
+                .borderRadius(12)
+              }
+              if (this.bannerText.length > 0) {
+                Text(this.bannerText)
+                  .fontSize(11)
+                  .fontColor(this.bannerColor())
+                  .backgroundColor('#131820')
+                  .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                  .borderRadius(10)
+                  .width('100%')
+                  .textAlign(TextAlign.Center)
+              }
             }
             .width('100%')
-            .padding({ top: 18, bottom: 18, left: 8, right: 8 })
-            .backgroundColor('#14181E')
-            .borderRadius(16)
           }
-        } else {
-          ForEach(this.groups, (group: CardGroup) => {
+
+          // Top pinned Flash Cards section (hidden automatically when empty)
+          if (this.flashCards.length > 0) {
             ListItem() {
               Column({ space: 6 }) {
-                Text(group.title)
+                Text('临时闪卡 · 点击销毁')
                   .fontSize(11)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#94A3B8')
+                  .fontColor('#38BDF8')
                   .padding({ left: 6, top: 2 })
                   .width('100%')
 
-                ForEach(group.items, (item: CardItem) => {
-                  this.renderCard(item)
-                }, (item: CardItem): string => cardRenderKey(item))
+                ForEach(this.flashCards, (card: FlashCard) => {
+                  this.renderFlashCard(card)
+                }, (card: FlashCard): string => flashRenderKey(card))
               }
               .width('100%')
             }
-          }, (group: CardGroup): string => groupRenderKey(group))
-        }
+          }
 
-        // Bottom settings entry
-        ListItem() {
-          Row({ space: 6 }) {
-            Image($r('app.media.icon_settings'))
-              .width(15)
-              .height(15)
-            Text('设置与解绑')
+          if (this.groups.length === 0) {
+            ListItem() {
+              Column({ space: 6 }) {
+                Text(this.refreshing ? '正在同步网关状态…' : (this.hasSyncedOnce ? '暂无已授权设备' : '尚未同步到网关状态'))
+                  .fontSize(13)
+                  .fontColor('#CBD5E1')
+                Text(this.hasSyncedOnce ? '请在飞牛网关管理页面勾选设备并授权本手表' : '请检查网络连接后点击右上角刷新')
+                  .fontSize(11)
+                  .fontColor('#64748B')
+                  .textAlign(TextAlign.Center)
+              }
+              .width('100%')
+              .padding({ top: 18, bottom: 18, left: 8, right: 8 })
+              .backgroundColor('#14181E')
+              .borderRadius(16)
+            }
+          } else {
+            ForEach(this.groups, (group: CardGroup) => {
+              ListItem() {
+                Column({ space: 6 }) {
+                  Text(group.title)
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor('#94A3B8')
+                    .padding({ left: 6, top: 2 })
+                    .width('100%')
+
+                  ForEach(group.items, (item: CardItem) => {
+                    this.renderCard(item)
+                  }, (item: CardItem): string => cardRenderKey(item))
+                }
+                .width('100%')
+              }
+            }, (group: CardGroup): string => groupRenderKey(group))
+          }
+
+          // Bottom settings entry
+          ListItem() {
+            Row({ space: 6 }) {
+              Image($r('app.media.icon_settings'))
+                .width(15)
+                .height(15)
+              Text('设置与解绑')
+                .fontSize(12)
+                .fontColor('#CBD5E1')
+            }
+            .width('100%')
+            .height(38)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor('#1A2028')
+            .borderRadius(18)
+            .margin({ top: 6 })
+            .onClick((): void => {
+              appController.openSettings();
+            })
+          }
+        }
+        .width('86%')
+        .height('100%')
+        .scrollBar(BarState.Off)
+        .contentStartOffset(32)
+        .contentEndOffset(50)
+      }
+      .width('100%')
+      .height('100%')
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor('#000000')
+      .focusable(true)
+      .defaultFocus(true)
+      .onDigitalCrown((event: CrownEvent): void => {
+        if (event.action !== CrownAction.UPDATE || this.confirmingFlash !== null) {
+          return;
+        }
+        // Crown scrolls only; never dispatches any device action.
+        this.crownAccum += event.degree;
+        while (this.crownAccum >= 20) {
+          this.crownAccum -= 20;
+          this.listScroller.scrollBy(0, 30);
+        }
+        while (this.crownAccum <= -20) {
+          this.crownAccum += 20;
+          this.listScroller.scrollBy(0, -30);
+        }
+      })
+
+      if (this.confirmingFlash !== null) {
+        Column({ space: 8 }) {
+          Text('确认已完成并销毁？')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F8FAFC')
+          Text(this.confirmingFlash.title)
+            .fontSize(11)
+            .fontColor('#94A3B8')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.confirmingFlash.primaryCode)
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#38BDF8')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          Row({ space: 8 }) {
+            Button('取消')
               .fontSize(12)
-              .fontColor('#CBD5E1')
+              .fontColor('#E2E8F0')
+              .backgroundColor('#272C35')
+              .height(34)
+              .layoutWeight(1)
+              .enabled(!this.deletingFlash)
+              .onClick((): void => {
+                this.confirmingFlash = null;
+              })
+
+            Button(this.deletingFlash ? '销毁中' : '销毁')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .backgroundColor('#DC2626')
+              .height(34)
+              .layoutWeight(1)
+              .enabled(!this.deletingFlash)
+              .onClick((): void => {
+                this.confirmDeleteFlash();
+              })
           }
           .width('100%')
-          .height(38)
-          .justifyContent(FlexAlign.Center)
-          .alignItems(VerticalAlign.Center)
-          .backgroundColor('#1A2028')
-          .borderRadius(18)
-          .margin({ top: 6 })
-          .onClick((): void => {
-            appController.openSettings();
-          })
         }
+        .width('84%')
+        .padding(14)
+        .backgroundColor('#161C24')
+        .border({ width: 1, color: '#334155' })
+        .borderRadius(20)
+        .alignItems(HorizontalAlign.Center)
       }
-      .width('86%')
-      .height('100%')
-      .scrollBar(BarState.Off)
-      .contentStartOffset(32)
-      .contentEndOffset(50)
     }
     .width('100%')
     .height('100%')
-    .alignItems(HorizontalAlign.Center)
     .backgroundColor('#000000')
-    .focusable(true)
-    .defaultFocus(true)
-    .onDigitalCrown((event: CrownEvent): void => {
-      if (event.action !== CrownAction.UPDATE) {
-        return;
-      }
-      // Crown scrolls only; never dispatches any device action.
-      this.crownAccum += event.degree;
-      while (this.crownAccum >= 20) {
-        this.crownAccum -= 20;
-        this.listScroller.scrollBy(0, 30);
-      }
-      while (this.crownAccum <= -20) {
-        this.crownAccum += 20;
-        this.listScroller.scrollBy(0, -30);
-      }
-    })
   }
 }

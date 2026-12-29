@@ -57,6 +57,7 @@ function tab(name){
  document.querySelectorAll('.panel').forEach(p=>p.hidden=p.id!==name);
  document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));
  if(name==='pair'&&current)action(loadDevices);
+ if(name==='flash'&&current)action(loadFlashTab);
  if(name==='items'&&current&&!haState.loaded&&!haState.loading)loadHAEntities(false);
 }
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>tab(b.dataset.tab));
@@ -66,7 +67,7 @@ function serviceStatus(){
  $('listen').textContent=isLegacyLoopback(current.config.Server.Listen)?('端口 '+port+'（旧版仅本机）'):('端口 '+port+'（局域网私网转发）');
  $('directory').textContent=current.directory;
 }
-function resetSensitive(){$('token').value='';$('disable-tls').checked=false;}
+function resetSensitive(){$('token').value='';$('disable-tls').checked=false;if($('mail163-password'))$('mail163-password').value='';}
 function updateLuckyGuide(){
  const guide=$('lucky-guide');
  const raw=rawPortText(draft?.Server?.Listen),n=Number(raw);
@@ -153,6 +154,15 @@ function render(){
  const h=$('ha-fields');h.replaceChildren();const haURL=input(h,draft.HA,'BaseURL','HA HTTP(S) 地址（例如 http://192.168.1.20:8123）');
  haURL.addEventListener('input',()=>invalidateHAEntities());
  $('token-state').textContent=draft.HA.TokenFile?'Token 已配置，内容不可查看':'尚未配置 Token';
+ if(!draft.Mail163)draft.Mail163={Enabled:false,Username:'',PasswordFile:'',IMAPAddr:'',PollIntervalSec:300};
+ if($('mail163-enabled')){$('mail163-enabled').checked=Boolean(draft.Mail163.Enabled);}
+ if($('mail163-fields')){
+  const mf=$('mail163-fields');mf.replaceChildren();
+  input(mf,draft.Mail163,'Username','163 邮箱地址（例如 name@163.com）');
+  if(!draft.Mail163.PollIntervalSec)draft.Mail163.PollIntervalSec=300;
+  input(mf,draft.Mail163,'PollIntervalSec','轮询间隔（秒，默认 300）','number');
+ }
+ if($('mail163-state'))$('mail163-state').textContent=draft.Mail163.PasswordFile?'授权码已配置（0600 私有文件，不可查看）':'尚未配置授权码';
  const adv=$('advanced-fields');adv.replaceChildren();
  [['PairTTL','配对码有效期（秒）'],['TokenTTL','设备 Token 有效期（秒）'],['IdempotencyTTL','操作记录去重有效期（秒）'],['StaleAfter','状态过期时间（秒）'],['DashboardTimeout','仪表盘超时（毫秒）'],['ItemTimeout','单项超时（毫秒）']].forEach(([k,t])=>input(adv,draft.Server,k,t,'number'));
  renderHAStatus();renderGroups();renderPair();
@@ -291,15 +301,53 @@ function renderPair(){choices($('pair-items'),cards().filter(x=>x.risk==='readon
 async function loadDevices(){
  const d=await api('devices'),target=$('devices');target.replaceChildren();
  if(!d.devices?.length){target.append(el('p','暂无配对设备'));return;}
- for(const dev of d.devices){const c=el('article',undefined,'device');c.append(el('h3',dev.deviceName||'未命名设备'));c.append(el('p',dev.deviceId+' · '+(dev.revokedAt?'已撤销':'有效期至 '+new Date(dev.expiresAt*1000).toLocaleString())));if(!dev.revokedAt){const box=el('div',undefined,'choices');choices(box,Object.keys(dev.grants||{}));c.append(box);
-  button(c,'保存此设备授权',()=>action(async()=>{if(!confirm('更新此设备的控制权限？'))return;await api('devices/'+dev.deviceId+'/grant',{items:selected(box)});message('设备授权已更新','success');await loadDevices();}));
-  button(c,'撤销设备',()=>action(async()=>{if(!confirm('撤销后设备必须重新配对，继续？'))return;await api('devices/'+dev.deviceId+'/revoke',{});message('设备已撤销','success');await loadDevices();}),'danger');}
- target.append(c);}
+ for(const dev of d.devices){
+  const isPhone=dev.role==='phone';
+  const c=el('article',undefined,'device');
+  c.append(el('h3',(dev.deviceName||'未命名设备')+(isPhone?' [手机 · 仅闪卡]':' [手表]')));
+  c.append(el('p',dev.deviceId+' · '+(dev.revokedAt?'已撤销':'有效期至 '+new Date(dev.expiresAt*1000).toLocaleString())));
+  if(!dev.revokedAt){
+   if(!isPhone){
+    const box=el('div',undefined,'choices');choices(box,Object.keys(dev.grants||{}));c.append(box);
+    button(c,'保存此设备授权',()=>action(async()=>{if(!confirm('更新此设备的控制权限？'))return;await api('devices/'+dev.deviceId+'/grant',{items:selected(box)});message('设备授权已更新','success');await loadDevices();}));
+   }
+   button(c,'撤销设备',()=>action(async()=>{if(!confirm('撤销后设备必须重新配对，继续？'))return;await api('devices/'+dev.deviceId+'/revoke',{});message('设备已撤销','success');await loadDevices();}),'danger');
+  }
+  target.append(c);
+ }
+}
+const flashCatLabel={parcel:'快递',train:'高铁',movie:'电影',hospital:'医院',note:'闪卡'};
+const flashSrcLabel={phone_auto:'手机自动',phone_share:'手机分享',mail_163:'163邮箱'};
+function renderMail163Status(st){
+ const box=$('mail163-status');if(!box)return;
+ if(!st||!st.enabled){box.textContent='未启用';return;}
+ const t=st.lastSyncAt?new Date(st.lastSyncAt*1000).toLocaleString():'尚未同步';
+ const res=st.lastResult==='ok'?('成功（本次处理 '+st.syncedCount+' 条）'):st.lastResult==='error'?('失败：'+(st.lastError||'未知错误')):'等待首次同步';
+ box.textContent='最近同步：'+t+' · '+res;
+}
+async function loadFlashTab(){
+ if($('mail163-status')){try{const ms=await api('mail163/status');renderMail163Status(ms.mail163);}catch{}}
+ const target=$('flash-cards');if(!target)return;
+ const d=await api('cards');target.replaceChildren();
+ const list=d.flashCards||[];
+ if(!list.length){target.append(el('p','当前没有活跃闪卡'));return;}
+ for(const card of list){
+  const box=el('article',undefined,'device');
+  box.append(el('h3','['+(flashCatLabel[card.category]||'闪卡')+'] '+card.title+' · '+card.primaryCode));
+  const meta=(card.detail?card.detail+' · ':'')+'来源：'+(flashSrcLabel[card.source]||card.source)+' · 过期：'+new Date(card.expiresAt*1000).toLocaleString();
+  box.append(el('p',meta));
+  button(box,'销毁此闪卡',()=>action(async()=>{if(!confirm('确定立即销毁该临时闪卡？'))return;await api('cards/'+card.id+'/delete',{});message('闪卡已销毁','success');await loadFlashTab();}),'danger');
+  target.append(box);
+ }
 }
 $('add-group').onclick=()=>{if(draft){draft.Groups.push({ID:'',Title:'新分组',Items:[newItem()]});changed();renderGroups();}};
 $('ha-entities-refresh').onclick=()=>action(async()=>{await loadHAEntities(true);});
 $('token').oninput=()=>{changed();invalidateHAEntities();};
 $('disable-tls').oninput=changed;
+if($('mail163-enabled'))$('mail163-enabled').onchange=()=>{if(draft){if(!draft.Mail163)draft.Mail163={};draft.Mail163.Enabled=$('mail163-enabled').checked;changed();}};
+if($('mail163-password'))$('mail163-password').oninput=changed;
+if($('mail163-sync'))$('mail163-sync').onclick=()=>action(async()=>{if(dirty)throw Error('请先保存 163 邮箱配置');const d=await api('mail163/sync',{});renderMail163Status(d.mail163);message('163 邮箱 12306 同步完成','success');await loadFlashTab();});
+if($('cards-refresh'))$('cards-refresh').onclick=()=>action(loadFlashTab);
 $('refresh').onclick=()=>action(async()=>{await load();message('状态已更新','success');});
 $('discard').onclick=()=>action(async()=>{if(!dirty||confirm('放弃未保存修改？'))await load(true);});
 $('restart').onclick=()=>action(async()=>{if(!confirm('重启网关？未保存的修改不会应用。'))return;await api('restart',{});await load();message('网关已重启','success');});
@@ -310,14 +358,19 @@ $('save').onclick=()=>action(async()=>{
  if(!String(saveDraft.Server.Listen||'').startsWith(':')){saveDraft.Server.Listen=':'+portFromListen(saveDraft.Server.Listen);}
  saveDraft.Server.TrustedProxies=[];
  invalidateHAEntities();
- await api('save',{Config:saveDraft,Hash:draftHash,Token:$('token').value.trim(),DisableTLS:$('disable-tls').checked});
+ const payload={Config:saveDraft,Hash:draftHash,Token:$('token').value.trim(),DisableTLS:$('disable-tls').checked};
+ const mp=$('mail163-password')?$('mail163-password').value.trim():'';
+ if(mp)payload.Mail163Password=mp;
+ await api('save',payload);
  await load(true);
  if(activeTab()==='items')loadHAEntities(false);
+ if(activeTab()==='flash')loadFlashTab();
  message('已保存并应用配置','success');
 });
 $('ha-probe').onclick=()=>action(async()=>{await api('ha-probe',{});message('HA 连接及 Token 验证成功','success');});
 $('devices-refresh').onclick=()=>action(loadDevices);
-$('pair-create').onclick=()=>action(async()=>{if(dirty)throw Error('请先保存项目配置');const items=selected($('pair-items'));if(!items.length)throw Error('请选择至少一个项目');if(!confirm('生成新的配对码？旧配对码将失效。'))return;const d=await api('pair-codes',{items});$('pair-code').textContent=d.pairCode;clearTimeout(pairTimer);pairTimer=setTimeout(()=>{$('pair-code').textContent='配对码已过期';},current.config.Server.PairTTL*1000);});
+$('pair-create').onclick=()=>action(async()=>{if(dirty)throw Error('请先保存项目配置');const items=selected($('pair-items'));if(!items.length)throw Error('请选择至少一个项目');if(!confirm('生成新的手表配对码？旧配对码将失效。'))return;const d=await api('pair-codes',{role:'watch',items});$('pair-code').textContent='手表配对码：'+d.pairCode;clearTimeout(pairTimer);pairTimer=setTimeout(()=>{$('pair-code').textContent='配对码已过期';},current.config.Server.PairTTL*1000);});
+if($('pair-phone-create'))$('pair-phone-create').onclick=()=>action(async()=>{if(!confirm('生成手机闪卡配对码（仅限闪卡权限）？旧配对码将失效。'))return;const d=await api('pair-codes',{role:'phone',items:[]});$('pair-code').textContent='手机闪卡配对码：'+d.pairCode;clearTimeout(pairTimer);pairTimer=setTimeout(()=>{$('pair-code').textContent='配对码已过期';},current.config.Server.PairTTL*1000);});
 $('http-warn').hidden=location.protocol==='https:';
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
 action(()=>load(true));
