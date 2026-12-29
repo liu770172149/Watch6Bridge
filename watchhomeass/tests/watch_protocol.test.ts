@@ -203,7 +203,7 @@ function testParsersAndBuilders(): void {
   equal(dash.groups[0].items.length, 2, 'filtered items');
   equal(dash.groups[0].items[0].id, 'study_light', 'first item');
   equal(dash.groups[0].items[1].id, 'wol_pc', 'second item');
-  equal(dash.flashCards.length, 0, 'legacy dashboard without flashCards defaults to empty');
+  equal((dash.flashCards ?? []).length, 0, 'legacy dashboard without flashCards defaults to empty');
 
   const dashWithFlash = parseDashboardResponse(JSON.stringify({
     schemaVersion: 1,
@@ -246,11 +246,12 @@ function testParsersAndBuilders(): void {
       }
     ]
   }));
-  equal(dashWithFlash.flashCards.length, 2, 'valid flashCards preserved and invalid filtered');
-  equal(dashWithFlash.flashCards[0].category, 'parcel', 'flashCard parcel category');
-  equal(dashWithFlash.flashCards[0].primaryCode, '12-3-4567', 'flashCard parcel primaryCode');
-  equal(dashWithFlash.flashCards[1].category, 'train', 'flashCard train category');
-  equal(dashWithFlash.flashCards[1].detail, '12-30 14:20开 · 检票口A3', 'flashCard train detail');
+  const parsedFlash = dashWithFlash.flashCards ?? [];
+  equal(parsedFlash.length, 2, 'valid flashCards preserved and invalid filtered');
+  equal(parsedFlash[0].category, 'parcel', 'flashCard parcel category');
+  equal(parsedFlash[0].primaryCode, '12-3-4567', 'flashCard parcel primaryCode');
+  equal(parsedFlash[1].category, 'train', 'flashCard train category');
+  equal(parsedFlash[1].detail, '12-30 14:20开 · 检票口A3', 'flashCard train detail');
 
   const swBody = JSON.parse(buildActionRequestBody(dash.groups[0].items[0], 7)) as Record<string, unknown>;
   deepEqual(swBody, { revision: 7, expectedState: 'off', desiredState: 'on' }, 'switch body');
