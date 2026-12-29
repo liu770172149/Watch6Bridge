@@ -43,6 +43,7 @@ import io.github.liu770172149.watchflash.capture.FlashDispatcher
 import io.github.liu770172149.watchflash.data.AppPrefs
 import io.github.liu770172149.watchflash.data.PhoneCredential
 import io.github.liu770172149.watchflash.net.GatewayApi
+import io.github.liu770172149.watchflash.net.GatewayApiException
 import io.github.liu770172149.watchflash.net.RemoteFlashCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -134,7 +135,7 @@ private fun MainScreen(
         statusText = "设备授权已失效，请重新配对"
     }
 
-    fun refreshCards() {
+    fun refreshCards(changed: Boolean = false) {
         val c = cred ?: return
         scope.launch {
             busy = true
@@ -142,7 +143,7 @@ private fun MainScreen(
                 val result = withContext(Dispatchers.IO) { GatewayApi.listCards(c.serverUrl, c.deviceToken) }
                 if (cred?.deviceId != c.deviceId) return@launch
                 cards = result
-                statusText = "已同步 ${cards.size} 张活跃闪卡"
+                statusText = if (changed) "闪卡已变化，请重新核对后销毁" else "已同步 ${cards.size} 张活跃闪卡"
             } catch (e: Exception) {
                 if (GatewayApi.revoked(e, c.gatewayId)) invalidate(c) else statusText = e.message ?: "刷新失败"
             } finally {
@@ -291,7 +292,7 @@ private fun MainScreen(
                 ToggleRow("允许解析微信通知", wechat) { wechat = it; prefs.wechatEnabled = it }
                 ToggleRow("允许解析支付宝通知", alipay) { alipay = it; prefs.alipayEnabled = it }
                 ToggleRow("在镜像通知中显示号码和详情", details) { details = it; prefs.showDetails = it }
-                ToggleRow("推送后发本地通知（经运动健康弹到手表表盘）", mirrorOn) {
+                ToggleRow("识别后立即本地提醒（可经运动健康同步到手表）", mirrorOn) {
                     mirrorOn = it; prefs.watchMirrorNotifyEnabled = it
                 }
                 Text(
@@ -335,9 +336,13 @@ private fun MainScreen(
                                         scope.launch {
                                             busy = true
                                             try {
-                                                withContext(Dispatchers.IO) { GatewayApi.deleteCard(c.serverUrl, c.deviceToken, card.id) }
+                                                withContext(Dispatchers.IO) { GatewayApi.deleteCard(c.serverUrl, c.deviceToken, card.id, card.version) }
                                                 refreshCards()
                                             } catch (e: Exception) {
+                                                if (e is GatewayApiException && e.status in listOf(404, 409)) {
+                                                    refreshCards(changed = true)
+                                                    return@launch
+                                                }
                                                 if (GatewayApi.revoked(e, c.gatewayId)) invalidate(c) else statusText = e.message ?: "删除失败"
                                                 busy = false
                                             }

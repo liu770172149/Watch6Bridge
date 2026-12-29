@@ -1,6 +1,10 @@
 package io.github.liu770172149.watchflash.parser
 
-import java.util.Calendar
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.UUID
 import java.util.Locale
 
 data class ParsedFlashCard(
@@ -72,18 +76,44 @@ object FlashCardParser {
     private val hospitalRoomRe = Regex("""([A-Za-z0-9]{1,6}诊室|门诊[0-9A-Za-z一二三四五六七八九十]+楼?)""")
     private val hospitalNumRe = Regex("""(?:就诊号|排队号|序号|号码)[:：\s为是]*([A-Za-z]?\d{1,4}号?)""")
 
-    fun parseAuto(title: String?, body: String?, nowMs: Long = System.currentTimeMillis()): ParsedFlashCard? {
-        if (SensitiveFilter.isBlocked(title, body)) return null
-        val t = cleanLine(title)
-        val b = cleanLine(body)
-        val combined = "$t $b".trim()
-        if (combined.isEmpty()) return null
+    private val chinaZone = ZoneId.of("Asia/Shanghai")
+    private val legTrain = Regex("""[GDCZTKYL][0-9]{1,4}(?:次|\b)""")
+    private val legDate = Regex("""20\d{2}[年/-]\d{1,2}[月/-]\d{1,2}日?|\d{1,2}月\d{1,2}日?""")
 
-        parseParcel(combined)?.let { return it }
-        parseTrain(combined, nowMs)?.let { return it }
-        parseMovie(combined)?.let { return it }
-        parseHospital(combined)?.let { return it }
-        return null
+    fun parseAuto(title: String?, body: String?, nowMs: Long = System.currentTimeMillis()): ParsedFlashCard? =
+        parseAll(title, body, nowMs).firstOrNull()
+
+    fun parseAll(title: String?, body: String?, nowMs: Long, pkg: String = "sms"): List<ParsedFlashCard> {
+        if (SensitiveFilter.isBlocked(title, body)) return emptyList()
+        val text = cleanLine(body)
+        val combined = (cleanLine(title) + " " + text).trim()
+        if (combined.isEmpty()) return emptyList()
+        parseParcel(combined)?.let { return listOf(it) }
+        if (trainHintRe.containsMatchIn(combined)) {
+            if (combined.contains("退票成功") || combined.contains("已退票")) return emptyList()
+            val legs = legTrain.findAll(text).take(33).toList()
+            if (legs.size > 32) return emptyList()
+            if (legs.size > 1) {
+                val dateFirst = legDate.containsMatchIn(text.substring(0, legs.first().range.first))
+                var start = 0
+                var inherited = ""
+                return legs.mapIndexedNotNull { i, leg ->
+                    var end = legs.getOrNull(i + 1)?.range?.first ?: text.length
+                    if (dateFirst && i < legs.lastIndex) {
+                        val nextDate = legDate.find(text, leg.range.last + 1)
+                        if (nextDate != null && nextDate.range.first < end) end = nextDate.range.first
+                    }
+                    var part = text.substring(start, end)
+                    start = end
+                    val date = legDate.find(part)?.value
+                    if (date == null) part = "$inherited $part" else inherited = date
+                    parseTrain(part, nowMs)
+                }
+            }
+            parseTrain(combined, nowMs)?.let { return listOf(it) }
+        }
+        parseMovie(combined)?.let { return listOf(it) }
+        return listOfNotNull(parseHospital(combined, nowMs, pkg))
     }
 
     private fun parseParcel(combined: String): ParsedFlashCard? {
@@ -104,42 +134,26 @@ object FlashCardParser {
     }
 
     private fun parseTrain(combined: String, nowMs: Long): ParsedFlashCard? {
-        if (!trainHintRe.containsMatchIn(combined) || combined.contains("退票成功") || combined.contains("已退票")) return null
         val trainNo = (trainNoCnRe.find(combined)?.groupValues?.get(1)
             ?: trainNoRe.find(combined)?.groupValues?.get(1))?.uppercase(Locale.ROOT)
             ?: return null
 
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMs }
-        var year = cal.get(Calendar.YEAR)
-        var month = cal.get(Calendar.MONTH) + 1
-        var day = cal.get(Calendar.DAY_OF_MONTH)
-        val full = fullDateRe.find(combined)
-        val shortD = shortDateRe.find(combined)
-        if (full != null) {
-            year = full.groupValues[1].toIntOrNull() ?: year
-            month = full.groupValues[2].toIntOrNull() ?: month
-            day = full.groupValues[3].toIntOrNull() ?: day
-        } else if (shortD != null) {
-            month = shortD.groupValues[1].toIntOrNull() ?: month
-            day = shortD.groupValues[2].toIntOrNull() ?: day
-            val candidate = Calendar.getInstance().apply {
-                timeInMillis = nowMs
-                set(Calendar.YEAR, year)
-                set(Calendar.MONTH, month - 1)
-                set(Calendar.DAY_OF_MONTH, day)
-            }
-            if (candidate.timeInMillis < nowMs - 2L * 86_400_000L) {
-                year += 1
-            }
-        }
-        val dateStr = String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day)
-
+        val today = Instant.ofEpochMilli(nowMs).atZone(chinaZone).toLocalDate()
+        val date = parseDate(combined, today) ?: return null
+        val time = timeRe.find(combined)
+        val depart = if (time == null) LocalTime.of(23, 59) else runCatching {
+            LocalTime.of(time.groupValues[1].toInt(), time.groupValues[2].toInt())
+        }.getOrNull() ?: return null
+        val expiry = date.atTime(depart).atZone(chinaZone).plusHours(6).toEpochSecond()
+        val ttl = (expiry - nowMs / 1000).coerceAtMost(16L * 86400)
+        if (ttl < 60) return null
+        val dateStr = date.toString()
         val seat = seatRe.findAll(combined).map {
             "${it.groupValues[1]}车${it.groupValues[2].removeSuffix("号")}"
         }.distinct().joinToString("、").ifEmpty { null }
         if (seat != null && seat.length > 64) return null
         val gate = gateRe.find(combined)?.groupValues?.get(1)
-        val timeText = timeRe.find(combined)?.let { "${it.groupValues[1].padStart(2, '0')}:${it.groupValues[2]}开" }
+        val timeText = time?.let { "${it.groupValues[1].padStart(2, '0')}:${it.groupValues[2]}开" }
         val route = stationRe.find(combined)?.let {
             "${it.groupValues[1].removeSuffix("站")}→${it.groupValues[2].removeSuffix("站")}"
         }
@@ -148,7 +162,7 @@ object FlashCardParser {
         val title = if (route != null) "$trainNo $route" else "$trainNo 列车"
         val primary = seat ?: (gate?.let { "检票口$it" } ?: trainNo)
         val details = buildList {
-            if (timeText != null) add(String.format(Locale.ROOT, "%02d-%02d %s", month, day, timeText))
+            if (timeText != null) add(String.format(Locale.ROOT, "%02d-%02d %s", date.monthValue, date.dayOfMonth, timeText))
             if (gate != null) add("检票口$gate")
         }.joinToString(" · ")
 
@@ -158,9 +172,24 @@ object FlashCardParser {
             primaryCode = limitRunes(primary, 64),
             detail = limitRunes(details, 64),
             dedupeKey = "train:$dateStr:$trainNo",
-            ttlSec = TTL_DEFAULT_SEC
+            ttlSec = ttl
         )
     }
+
+    private fun parseDate(text: String, today: LocalDate): LocalDate? = runCatching {
+        val full = fullDateRe.find(text)?.groupValues
+        val short = shortDateRe.find(text)?.groupValues
+        when {
+            full != null -> LocalDate.of(full[1].toInt(), full[2].toInt(), full[3].toInt())
+            short != null -> {
+                val month = short[1].toInt()
+                val day = short[2].toInt()
+                val year = if (LocalDate.of(today.year, month, 1).plusDays(day - 1L) < today.minusDays(2)) today.year + 1 else today.year
+                LocalDate.of(year, month, day)
+            }
+            else -> today
+        }
+    }.getOrNull()
 
     private fun parseMovie(combined: String): ParsedFlashCard? {
         if (!movieHintRe.containsMatchIn(combined)) return null
@@ -180,7 +209,7 @@ object FlashCardParser {
         )
     }
 
-    private fun parseHospital(combined: String): ParsedFlashCard? {
+    private fun parseHospital(combined: String, nowMs: Long, pkg: String): ParsedFlashCard? {
         if (!hospitalHintRe.containsMatchIn(combined)) return null
         val queue = hospitalQueueRe.find(combined)?.groupValues?.get(1)
         val room = hospitalRoomRe.find(combined)?.groupValues?.get(1)
@@ -196,12 +225,21 @@ object FlashCardParser {
             num?.takeIf { queue != null }?.let { "${it.removeSuffix("号")}号" }
         ).joinToString(" · ")
         val cardTitle = "医院候诊"
+        val today = Instant.ofEpochMilli(nowMs).atZone(chinaZone).toLocalDate()
+        val day = parseDate(combined, today) ?: return null
+        val source = when (pkg) {
+            in smsPackages -> "sms"
+            "com.eg.android.AlipayGphone" -> "alipay"
+            else -> pkg
+        }
+        // No patient name, message title or raw text enters the key.
+        val visit = num?.removeSuffix("号")?.uppercase(Locale.ROOT) ?: UUID.randomUUID().toString().replace("-", "")
         return ParsedFlashCard(
             category = "hospital",
             title = limitRunes(cardTitle, 24),
             primaryCode = limitRunes(primary, 32),
             detail = limitRunes(detail, 64),
-            dedupeKey = "hospital:${cardTitle}:${room ?: num ?: "queue"}",
+            dedupeKey = "hospital:$source:$day:${room.orEmpty()}:$visit",
             ttlSec = TTL_DEFAULT_SEC
         )
     }

@@ -44,6 +44,36 @@ function groupRenderKey(group: CardGroup): string {
   return `${group.id}|${group.title}|${parts.join(';')}`;
 }
 
+class FlashListSource implements IDataSource {
+  private items: FlashCard[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number { return this.items.length; }
+  getData(index: number): FlashCard { return this.items[index]; }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) { this.listeners.push(listener); }
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index: number = this.listeners.indexOf(listener);
+    if (index >= 0) { this.listeners.splice(index, 1); }
+  }
+
+  update(cards: FlashCard[]): void {
+    this.items = cards;
+    this.listeners.forEach((listener: DataChangeListener): void => { listener.onDataReloaded(); });
+  }
+}
+
+function flashMetadata(card: FlashCard): string {
+  const d: Date = new Date(card.expiresAt * 1000);
+  const source: string = card.source === 'mail_163' ? '163 邮箱' :
+    (card.source === 'phone_share' ? '手机分享' : '手机识别');
+  return source + ' · ' + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' +
+    d.getHours() + ':' + d.getMinutes().toString().padStart(2, '0') + ' 到期';
+}
+
 @Component
 export struct DashboardView {
   @StorageProp('groups') groups: CardGroup[] = [];
@@ -65,6 +95,9 @@ export struct DashboardView {
   @State confirmClearPending: boolean = false;
   @State clearingPending: boolean = false;
   @State confirmingFlash: FlashCard | null = null;
+  @State detailFlash: FlashCard | null = null;
+  private flashSource: FlashListSource = new FlashListSource();
+  private detailScroller: Scroller = new Scroller();
   @State deletingFlash: boolean = false;
 
   private listScroller: Scroller = new Scroller();
@@ -77,19 +110,31 @@ export struct DashboardView {
   private holdTriggered: boolean = false;
   private holdItem: CardItem | null = null;
 
+  aboutToAppear(): void {
+    this.flashSource.update(this.flashCards);
+  }
+
   aboutToDisappear(): void {
     this.cancelHold();
     this.confirmClearPending = false;
     this.confirmingFlash = null;
+    this.detailFlash = null;
   }
 
   onCancelHold(): void {
     this.cancelHold();
     this.confirmingFlash = null;
+    this.detailFlash = null;
   }
 
   onFlashChanged(): void {
-    this.confirmingFlash = null;
+    this.flashSource.update(this.flashCards);
+    const selected: FlashCard | null = this.confirmingFlash ?? this.detailFlash;
+    if (selected !== null && !this.flashCards.some((item: FlashCard): boolean =>
+      flashRenderKey(item) === flashRenderKey(selected))) {
+      this.confirmingFlash = null;
+      this.detailFlash = null;
+    }
   }
 
   private async confirmDeleteFlash(): Promise<void> {
@@ -401,11 +446,14 @@ export struct DashboardView {
     .backgroundColor('#13222E')
     .border({ width: 1, color: '#244156' })
     .borderRadius(18)
-    .onClick((): void => {
-      if (!this.deletingFlash) {
-        this.confirmingFlash = card;
-      }
-    })
+    .gesture(GestureGroup(GestureMode.Exclusive,
+      LongPressGesture({ repeat: false, duration: 600 }).onAction((): void => {
+        if (!this.deletingFlash) { this.confirmingFlash = card; }
+      }),
+      TapGesture().onAction((): void => {
+        if (!this.deletingFlash) { this.detailFlash = card; }
+      })
+    ))
   }
 
   build() {
@@ -525,24 +573,27 @@ export struct DashboardView {
             .width('100%')
           }
 
-          // Top pinned Flash Cards section (hidden automatically when empty)
-          if (this.flashCards.length > 0) {
-            ListItem() {
-              Column({ space: 6 }) {
-                Text('临时闪卡 · 点击销毁')
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor('#38BDF8')
-                  .padding({ left: 6, top: 2 })
-                  .width('100%')
-
-                ForEach(this.flashCards, (card: FlashCard) => {
-                  this.renderFlashCard(card)
-                }, (card: FlashCard): string => flashRenderKey(card))
-              }
-              .width('100%')
+          ListItem() {
+            Row() {
+              Text(this.flashCards.length > 0 ? '闪卡 · 长按销毁' : '临时闪卡')
+                .fontSize(11)
+                .fontColor('#CBD5E1')
+              Blank()
+              Button('刷新闪卡')
+                .fontSize(11)
+                .height(30)
+                .fontColor('#38BDF8')
+                .backgroundColor('#13222E')
+                .enabled(!this.refreshing && !this.deletingFlash && this.busyActionId.length === 0)
+                .onClick((): void => { appController.refreshFlashCards(); })
             }
+            .width('100%')
           }
+          LazyForEach(this.flashSource, (card: FlashCard) => {
+            ListItem() {
+              this.renderFlashCard(card)
+            }
+          }, (card: FlashCard): string => flashRenderKey(card))
 
           if (this.groups.length === 0) {
             ListItem() {
@@ -619,16 +670,53 @@ export struct DashboardView {
           return;
         }
         // Crown scrolls only; never dispatches any device action.
+        const scroller: Scroller = this.detailFlash === null ? this.listScroller : this.detailScroller;
         this.crownAccum += event.degree;
         while (this.crownAccum >= 20) {
           this.crownAccum -= 20;
-          this.listScroller.scrollBy(0, 30);
+          scroller.scrollBy(0, 30);
         }
         while (this.crownAccum <= -20) {
           this.crownAccum += 20;
-          this.listScroller.scrollBy(0, -30);
+          scroller.scrollBy(0, -30);
         }
       })
+
+      if (this.detailFlash !== null) {
+        Column({ space: 8 }) {
+          Scroll(this.detailScroller) {
+            Column({ space: 8 }) {
+              Text(this.detailFlash.title)
+                .fontSize(14)
+                .fontColor('#CBD5E1')
+              Text(this.detailFlash.primaryCode)
+                .fontSize(20)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#38BDF8')
+                .wordBreak(WordBreak.BREAK_ALL)
+              Text(this.detailFlash.detail)
+                .fontSize(13)
+                .fontColor('#F8FAFC')
+              Text(flashMetadata(this.detailFlash))
+                .fontSize(11)
+                .fontColor('#94A3B8')
+            }
+            .width('100%')
+          }
+          .layoutWeight(1)
+          .width('78%')
+          Button('返回')
+            .fontSize(13)
+            .height(34)
+            .backgroundColor('#272C35')
+            .onClick((): void => { this.detailFlash = null; })
+        }
+        .padding({ top: 36, bottom: 26 })
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#000000')
+        .onClick((): void => {})
+      }
 
       if (this.confirmingFlash !== null) {
         Stack({ alignContent: Alignment.Center }) {

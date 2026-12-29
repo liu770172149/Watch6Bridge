@@ -48,6 +48,7 @@ async function api(path,body){
  const post=body!==undefined;
  const r=await fetch(base+'/api/'+path,{method:post?'POST':'GET',credentials:'same-origin',cache:'no-store',headers:post?{'Content-Type':'application/json','X-Watch-CSRF':current.csrf}:{},body:post?JSON.stringify(body):undefined});
  let d;try{d=await r.json();}catch{throw Error('网关响应异常，请重新打开飞牛应用。');}
+ if(r.status===409&&d.code==='card_changed'){await loadFlashTab();throw Error('闪卡已更新，请核对后重新确认。');}
  if(!r.ok)throw Error(d.error||d.code||('请求失败 '+r.status));
  return d;
 }
@@ -322,7 +323,7 @@ function renderMail163Status(st){
  const box=$('mail163-status');if(!box)return;
  if(!st||!st.enabled){box.textContent='未启用';return;}
  const t=st.lastSyncAt?new Date(st.lastSyncAt*1000).toLocaleString():'尚未同步';
- const res=st.running?'同步中':st.lastResult==='ok'?('成功（本次处理 '+st.syncedCount+' 条）'):st.lastResult==='error'?('已处理 '+st.syncedCount+' 条，失败：'+(st.lastError||'未知错误')):'等待首次同步';
+ const res=st.running?'同步中':st.lastResult==='ok'?('成功（本次处理 '+st.syncedCount+' 条）'):st.lastResult==='partial'?('部分完成（'+st.syncedCount+' 条）'+(st.lastError==='card_limit_pending'?'，闪卡已满，释放空间后自动重试':'，已跳过格式异常的行程')):st.lastResult==='error'?('已处理 '+st.syncedCount+' 条，失败：'+(st.lastError||'未知错误')):'等待首次同步';
  box.textContent='最近同步：'+t+' · '+res;
 }
 async function loadFlashTab(){
@@ -336,7 +337,7 @@ async function loadFlashTab(){
   box.append(el('h3','['+(flashCatLabel[card.category]||'闪卡')+'] '+card.title+' · '+card.primaryCode));
   const meta=(card.detail?card.detail+' · ':'')+'来源：'+(flashSrcLabel[card.source]||card.source)+' · 过期：'+new Date(card.expiresAt*1000).toLocaleString();
   box.append(el('p',meta));
-  button(box,'销毁此闪卡',()=>action(async()=>{if(!confirm('确定立即销毁该临时闪卡？'))return;await api('cards/'+card.id+'/delete',{});message('闪卡已销毁','success');await loadFlashTab();}),'danger');
+  button(box,'销毁此闪卡',()=>action(async()=>{if(!confirm('确定立即销毁该临时闪卡？'))return;if(!card.version)throw Error('请先升级网关并刷新');await api('cards/'+card.id+'/delete',{version:card.version});message('闪卡已销毁','success');await loadFlashTab();}),'danger');
   target.append(box);
  }
 }

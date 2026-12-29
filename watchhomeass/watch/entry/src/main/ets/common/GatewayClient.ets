@@ -8,6 +8,7 @@ import {
   CardItem,
   DashboardData,
   ErrorEnvelope,
+  FlashCard,
   HealthData,
   PairData
 } from '../protocol/Models';
@@ -17,6 +18,7 @@ import {
   parseActionResponse,
   parseDashboardResponse,
   parseErrorEnvelope,
+  parseFlashResponse,
   parseHealthResponse,
   parseOperationEnvelope,
   parsePairResponse
@@ -250,6 +252,17 @@ export class GatewayClient {
     return parseDashboardResponse(res.body);
   }
 
+  async getFlashCards(serverUrl: string, token: string, gatewayId: string, valid: () => boolean): Promise<FlashCard[]> {
+    const base: string = normalizeServerUrl(serverUrl);
+    const headers: Record<string, string> = {
+      'Authorization': `Bearer ${token}`,
+      'Accept': 'application/json'
+    };
+    const res: RawHttpResult = await this.sendReadWithRetry(`${base}/watch/v1/cards`, headers, valid);
+    if (res.status !== 200) { throw this.toHttpError(res); }
+    return parseFlashResponse(res.body, gatewayId);
+  }
+
   async deleteFlashCard(serverUrl: string, token: string, cardId: string, gatewayId: string,
     version: string, valid: () => boolean): Promise<void> {
     if (!isUuidV4(cardId)) {
@@ -260,7 +273,8 @@ export class GatewayClient {
       'Authorization': `Bearer ${token}`,
       'Accept': 'application/json'
     };
-    if (version.length > 0) { headers['X-Flash-Version'] = version; }
+    if (version.length === 0) { throw new Error('请先升级网关并刷新闪卡'); }
+    headers['X-Flash-Version'] = version;
     const res: RawHttpResult = await this.sendOnce(
       `${base}/watch/v1/cards/${encodeURIComponent(cardId)}`,
       http.RequestMethod.DELETE, headers, undefined, valid

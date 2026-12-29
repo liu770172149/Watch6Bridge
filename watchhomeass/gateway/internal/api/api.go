@@ -409,6 +409,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if r.Header.Get("X-Flash-Version") == "" {
+			s.fail(w, 409, "card_changed")
+			return
+		}
 		if e := s.store.DeleteCardVersion(r.Context(), id, d.ID, r.Header.Get("X-Flash-Version")); e != nil {
 			if errors.Is(e, store.ErrConflict) {
 				s.fail(w, 409, "card_changed")
@@ -519,7 +523,7 @@ func toFlashCardWire(c store.FlashCard) flashCardWire {
 func (s *Server) activeFlashCardsWire(ctx context.Context) []flashCardWire {
 	cards, err := s.store.ListActiveFlashCards(ctx, time.Now())
 	if err != nil {
-		return []flashCardWire{}
+		return nil
 	}
 	out := make([]flashCardWire, 0, len(cards))
 	for _, c := range cards {
@@ -541,6 +545,8 @@ func (s *Server) listCards(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) upsertCard(w http.ResponseWriter, r *http.Request, d store.Device) {
 	var req struct {
+		EventMS     int64  `json:"eventMs,omitempty"`
+		EventID     string `json:"eventId,omitempty"`
 		DedupeKey   string `json:"dedupeKey,omitempty"`
 		Category    string `json:"category"`
 		Title       string `json:"title"`
@@ -563,6 +569,12 @@ func (s *Server) upsertCard(w http.ResponseWriter, r *http.Request, d store.Devi
 		return
 	}
 	now := time.Now()
+	if req.EventMS != 0 || req.EventID != "" {
+		if !uuidV4(req.EventID) || req.EventMS > now.Add(2*time.Minute).UnixMilli() || req.EventMS < now.UnixMilli()-store.MaxFlashCardTTLSec*1000 || strings.TrimSpace(req.DedupeKey) == "" {
+			s.fail(w, 400, "invalid_flash_event")
+			return
+		}
+	}
 	expiresAt := req.ExpiresAt
 	if expiresAt == 0 {
 		ttl := req.TTLSec
@@ -581,6 +593,8 @@ func (s *Server) upsertCard(w http.ResponseWriter, r *http.Request, d store.Devi
 		expiresAt = now.Unix() + ttl
 	}
 	saved, err := s.store.UpsertFlashCard(r.Context(), store.FlashCard{
+		EventMS:     req.EventMS,
+		EventID:     req.EventID,
 		DedupeKey:   req.DedupeKey,
 		Category:    req.Category,
 		Title:       req.Title,
@@ -589,6 +603,10 @@ func (s *Server) upsertCard(w http.ResponseWriter, r *http.Request, d store.Devi
 		Source:      src,
 		ExpiresAt:   expiresAt,
 	}, d.ID, now)
+	if errors.Is(err, store.ErrConflict) {
+		s.fail(w, 409, "event_superseded")
+		return
+	}
 	if err != nil {
 		s.storeError(w, err)
 		return
@@ -662,6 +680,10 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, d store.Devic
 	}
 	wg.Wait()
 	flashCards := s.activeFlashCardsWire(r.Context())
+	if flashCards == nil {
+		s.fail(w, 503, "storage_unavailable")
+		return
+	}
 	s.write(w, 200, response{"revision": rev, "staleAfterSec": c.Server.StaleAfter, "updatedAt": time.Now().UTC().Format(time.RFC3339), "groups": groups, "flashCards": flashCards})
 }
 

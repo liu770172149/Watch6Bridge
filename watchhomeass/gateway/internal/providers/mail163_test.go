@@ -354,3 +354,66 @@ func TestMailCapacityRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMailLegIsolationAndRefundEvidence(t *testing.T) {
+	now := time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
+	for _, subject := range []string{"退票失败", "退票申请处理中", "退票异常", "退票通知", "未退票成功"} {
+		a := Parse12306Mail(subject, "12月30日G88次 05车08A号", now, now)
+		if a == nil || !a.Review || a.Refund || a.Card != nil {
+			t.Fatalf("unverified refund accepted: %s", subject)
+		}
+	}
+	trips := parseTrips("网上购票", "12月30日G88次 05车08A号 检票口A3，G89次 06车01B号，1月2日G90次 07车03C号", now, now)
+	if len(trips) != 3 || trips[0].Card.PrimaryCode != "05车08A" || trips[1].Card.PrimaryCode != "06车01B" ||
+		trips[2].DedupeKey != "train:2027-01-02:G90" || strings.Contains(trips[1].Card.Detail, "A3") {
+		t.Fatalf("mixed legs: %+v", trips)
+	}
+}
+
+func TestMailQueueIsolationAndStaleRetry(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now()
+	before := now.Add(-time.Minute).UnixMilli()
+	card := store.FlashCard{Category: "train", DedupeKey: "train:test", Source: "phone_auto", Title: "G88", PrimaryCode: "05车08A", Detail: "检票口B6", ExpiresAt: now.Unix() + 3600, EventMS: before, EventID: "new"}
+	if _, err := st.UpsertFlashCard(ctx, card, "fixture", now); err != nil {
+		t.Fatal(err)
+	}
+	old := card
+	old.EventMS, old.EventID, old.Detail = before-100, "old", "检票口A3"
+	if _, err := st.UpsertFlashCard(ctx, old, "fixture", now); err != store.ErrConflict {
+		t.Fatal("old gate accepted")
+	}
+	for i := 1; i < store.MaxActiveFlashCards; i++ {
+		filler := store.FlashCard{Category: "note", Source: "phone_share", Title: "fixture", PrimaryCode: "sample", ExpiresAt: now.Unix() + 3600}
+		if _, err := st.UpsertFlashCard(ctx, filler, "fixture", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := card
+	next.DedupeKey, next.Source, next.Title = "train:next", "mail_163", "G89"
+	bad := next
+	bad.DedupeKey, bad.Title = "train:bad", ""
+	for i, action := range []store.MailAction{
+		{DedupeKey: bad.DedupeKey, Card: &bad, EventMS: before},
+		{DedupeKey: next.DedupeKey, Card: &next, EventMS: before},
+		{DedupeKey: card.DedupeKey, Refund: true, EventMS: before + 10},
+	} {
+		if err := st.EnqueueMail(ctx, "box", fmt.Sprint(i), []store.MailAction{action}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, reason, err := st.DrainMail(ctx, "box", now); err != nil || n != 1 || reason == "" {
+		t.Fatalf("refund blocked: %d %s %v", n, reason, err)
+	}
+	if n, reason, err := st.DrainMail(ctx, "box", now); err != nil || n != 1 || reason != "" {
+		t.Fatalf("queued ticket lost: %d %s %v", n, reason, err)
+	}
+	if _, err := st.UpsertFlashCard(ctx, card, "fixture", now); err != store.ErrConflict {
+		t.Fatal("refund undone by retry")
+	}
+}

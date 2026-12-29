@@ -58,6 +58,8 @@ type Device struct {
 	Grants    Grants `json:"grants"`
 }
 type FlashCard struct {
+	EventMS     int64  `json:"-"`
+	EventID     string `json:"-"`
 	ID          string `json:"id"`
 	DedupeKey   string `json:"dedupeKey,omitempty"`
 	Category    string `json:"category"`
@@ -95,6 +97,9 @@ CREATE INDEX IF NOT EXISTS idx_device_client ON devices(client_id);
 CREATE TABLE IF NOT EXISTS operations(device_id TEXT NOT NULL REFERENCES devices(device_id),request_id TEXT NOT NULL,action_id TEXT NOT NULL,fingerprint TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed','unknown')),http_status INTEGER NOT NULL,code TEXT NOT NULL DEFAULT '',message TEXT NOT NULL DEFAULT '',created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(device_id,request_id));
 CREATE INDEX IF NOT EXISTS idx_ops_expiry ON operations(expires_at);
 CREATE TABLE IF NOT EXISTS audit_logs(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER NOT NULL,actor TEXT NOT NULL,event TEXT NOT NULL,target TEXT NOT NULL,outcome TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS flash_clock(key_hash TEXT PRIMARY KEY,latest INTEGER NOT NULL,barrier INTEGER NOT NULL,event_id TEXT NOT NULL,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mail_queue(seq INTEGER PRIMARY KEY,mailbox TEXT NOT NULL,uid TEXT NOT NULL,payload TEXT NOT NULL,expires_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_mail_pending ON mail_queue(mailbox,seq);
 CREATE TABLE IF NOT EXISTS flash_cards(id TEXT PRIMARY KEY,dedupe_key TEXT NOT NULL DEFAULT '',category TEXT NOT NULL CHECK(category IN ('parcel','train','movie','hospital','note')),title TEXT NOT NULL,primary_code TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',source TEXT NOT NULL CHECK(source IN ('phone_auto','phone_share','mail_163')),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,expires_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_flash_expiry ON flash_cards(expires_at);
 CREATE INDEX IF NOT EXISTS idx_flash_dedupe ON flash_cards(dedupe_key) WHERE dedupe_key != '';
@@ -737,6 +742,11 @@ func upsertFlash(ctx context.Context, tx *sql.Tx, card FlashCard, actor string, 
 		return FlashCard{}, e
 	}
 	if c.DedupeKey != "" {
+		if c.EventMS > 0 {
+			if err := advanceClock(ctx, tx, c.DedupeKey, c.EventMS, c.EventID, false, now); err != nil {
+				return FlashCard{}, err
+			}
+		}
 		existing, e := scanFlashCard(tx.QueryRowContext(ctx, "SELECT "+flashCols+" FROM flash_cards WHERE dedupe_key=? AND expires_at>? ORDER BY updated_at DESC LIMIT 1", c.DedupeKey, t))
 		if e == nil {
 			mergedDetail := mergeFlashDetail(existing.Detail, c.Detail)
@@ -746,6 +756,9 @@ func upsertFlash(ctx context.Context, tx *sql.Tx, card FlashCard, actor string, 
 			}
 			primaryCode := c.PrimaryCode
 			title := c.Title
+			if c.Category == "hospital" {
+				mergedDetail = c.Detail
+			}
 			if existing.Category == "train" && c.Category == "train" {
 				if strings.Contains(existing.Title, "→") && !strings.Contains(title, "→") {
 					title = existing.Title
@@ -833,13 +846,17 @@ func (s *Store) DeleteCardVersion(ctx context.Context, id, actor, version string
 		return e
 	}
 	defer tx.Rollback()
-	if version != "" {
-		c, err := scanFlashCard(tx.QueryRowContext(ctx, "SELECT "+flashCols+" FROM flash_cards WHERE id=?", id))
-		if err != nil {
+	c, err := scanFlashCard(tx.QueryRowContext(ctx, "SELECT "+flashCols+" FROM flash_cards WHERE id=?", id))
+	if err != nil {
+		return err
+	}
+	if version != "" && c.Version() != version {
+		return ErrConflict
+	}
+	if c.DedupeKey != "" {
+		now := time.Now()
+		if err := advanceClock(ctx, tx, c.DedupeKey, now.UnixMilli(), "", true, now); err != nil {
 			return err
-		}
-		if c.Version() != version {
-			return ErrConflict
 		}
 	}
 	r, e := tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE id=?", id)

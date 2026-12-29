@@ -25,7 +25,8 @@ data class RemoteFlashCard(
     val primaryCode: String,
     val detail: String,
     val source: String,
-    val expiresAt: Long
+    val expiresAt: Long,
+    val version: String = ""
 )
 
 class GatewayApiException(val status: Int, val code: String, message: String, val gatewayId: String = "") : Exception(message)
@@ -90,6 +91,7 @@ object GatewayApi {
             out.add(
                 RemoteFlashCard(
                     id = item.optString("id", ""),
+                    version = item.optString("version", ""),
                     category = item.optString("category", "note"),
                     title = item.optString("title", ""),
                     primaryCode = item.optString("primaryCode", ""),
@@ -102,7 +104,7 @@ object GatewayApi {
         return out
     }
 
-    fun upsertCard(serverUrl: String, token: String, card: ParsedFlashCard): RemoteFlashCard {
+    fun upsertCard(serverUrl: String, token: String, card: ParsedFlashCard, eventMs: Long = 0, eventId: String = ""): RemoteFlashCard {
         val base = normalizeHttpsOrigin(serverUrl)
         val payload = JSONObject()
             .put("category", card.category)
@@ -111,6 +113,9 @@ object GatewayApi {
             .put("detail", card.detail)
             .put("source", card.source)
             .put("ttlSec", card.ttlSec)
+        if (eventMs > 0 && eventId.isNotBlank()) {
+            payload.put("eventMs", eventMs).put("eventId", eventId)
+        }
         if (card.dedupeKey.isNotEmpty()) {
             payload.put("dedupeKey", card.dedupeKey)
         }
@@ -118,6 +123,7 @@ object GatewayApi {
         val c = obj.getJSONObject("card")
         return RemoteFlashCard(
             id = c.getString("id"),
+            version = c.optString("version", ""),
             category = c.getString("category"),
             title = c.getString("title"),
             primaryCode = c.getString("primaryCode"),
@@ -127,12 +133,13 @@ object GatewayApi {
         )
     }
 
-    fun deleteCard(serverUrl: String, token: String, cardId: String) {
+    fun deleteCard(serverUrl: String, token: String, cardId: String, version: String) {
         val base = normalizeHttpsOrigin(serverUrl)
         if (!isValidCardId(cardId)) {
             throw IllegalArgumentException("非法的闪卡 ID")
         }
-        requestJson("DELETE", "$base/watch/v1/cards/$cardId", token, null)
+        require(version.matches(Regex("[0-9a-f]{64}"))) { "请先升级网关并刷新闪卡" }
+        requestJson("DELETE", "$base/watch/v1/cards/$cardId", token, null, version)
     }
 
     fun unpair(serverUrl: String, token: String, gateway: String) {
@@ -159,9 +166,10 @@ object GatewayApi {
         return out.toString(StandardCharsets.UTF_8.name())
     }
 
-    private fun requestJson(method: String, urlStr: String, token: String?, body: JSONObject?): JSONObject {
+    private fun requestJson(method: String, urlStr: String, token: String?, body: JSONObject?, version: String? = null): JSONObject {
         val conn = (URL(urlStr).openConnection() as HttpsURLConnection).apply {
             requestMethod = method
+            if (version != null) setRequestProperty("X-Flash-Version", version)
             if (method == "POST" && token == null) setRequestProperty("X-Watch-Role", "phone")
             instanceFollowRedirects = false
             useCaches = false

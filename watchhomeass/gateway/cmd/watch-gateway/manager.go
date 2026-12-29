@@ -441,9 +441,6 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			bad(w, 400, "请求过大")
 			return
 		}
-		if adminMethod == "DELETE" {
-			b = nil
-		}
 		status, body, e := m.call(adminMethod, adminPath, b)
 		if e != nil {
 			bad(w, 503, "网关尚未运行")

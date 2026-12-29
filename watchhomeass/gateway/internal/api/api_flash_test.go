@@ -41,7 +41,7 @@ func testFlashConfig() config.Config {
 	}
 }
 
-func doJSON(t *testing.T, h http.Handler, method, path, token string, payload any) *httptest.ResponseRecorder {
+func doJSON(t *testing.T, h http.Handler, method, path, token string, payload any, version ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body []byte
 	if payload != nil {
@@ -58,6 +58,9 @@ func doJSON(t *testing.T, h http.Handler, method, path, token string, payload an
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if len(version) > 0 {
+		req.Header.Set("X-Flash-Version", version[0])
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -182,6 +185,7 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	}
 	var dash struct {
 		FlashCards []struct {
+			Version     string `json:"version"`
 			ID          string `json:"id"`
 			Title       string `json:"title"`
 			PrimaryCode string `json:"primaryCode"`
@@ -200,7 +204,14 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	}
 
 	// 5. Watch deletes the flash card and dashboard becomes empty.
-	delRec := doJSON(t, srv, "DELETE", "/watch/v1/cards/"+dash.FlashCards[0].ID, watchPair.DeviceToken, nil)
+	path := "/watch/v1/cards/" + dash.FlashCards[0].ID
+	if r := doJSON(t, srv, "DELETE", path, phonePair.DeviceToken, nil); r.Code != 409 {
+		t.Fatal("unversioned phone deletion accepted")
+	}
+	if r := doJSON(t, srv, "DELETE", path, phonePair.DeviceToken, nil, "old"); r.Code != 409 {
+		t.Fatal("outdated phone deletion accepted")
+	}
+	delRec := doJSON(t, srv, "DELETE", path, watchPair.DeviceToken, nil, dash.FlashCards[0].Version)
 	if delRec.Code != 200 {
 		t.Fatalf("watch delete card failed: %d %s", delRec.Code, delRec.Body.String())
 	}

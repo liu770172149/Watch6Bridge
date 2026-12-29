@@ -52,7 +52,18 @@ func (s *Server) AdminHandler(configPath string) http.Handler {
 				s.fail(w, 404, "not_found")
 				return
 			}
-			if e := s.store.DeleteFlashCard(r.Context(), id, "admin"); e != nil {
+			var req struct {
+				Version string `json:"version"`
+			}
+			if decode(w, r, &req) != nil || req.Version == "" {
+				s.fail(w, 409, "card_changed")
+				return
+			}
+			if e := s.store.DeleteCardVersion(r.Context(), id, "admin", req.Version); e != nil {
+				if e == store.ErrConflict {
+					s.fail(w, 409, "card_changed")
+					return
+				}
 				s.storeError(w, e)
 				return
 			}

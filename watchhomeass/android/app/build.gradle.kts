@@ -10,8 +10,8 @@ android {
         applicationId = "io.github.liu770172149.watchflash"
         minSdk = 28
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.1-dev"
+        versionCode = 3
+        versionName = "0.1.2-dev"
     }
     buildFeatures {
         compose = true

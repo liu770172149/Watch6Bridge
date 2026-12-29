@@ -150,7 +150,11 @@ func (m *Mail163Syncer) SyncNow(ctx context.Context) (Mail163Status, error) {
 		m.setStatus(false, "error", errCode, synced, time.Now())
 		return m.Status(), err
 	}
-	m.setStatus(false, "ok", "", synced, time.Now())
+	if errCode != "" {
+		m.setStatus(false, "partial", errCode, synced, time.Now())
+	} else {
+		m.setStatus(false, "ok", "", synced, time.Now())
+	}
 	return m.Status(), nil
 }
 
@@ -207,13 +211,16 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return 0, "cursor_read_failed", err
 	}
-	applied := 0
+	applied, reason, err := m.store.DrainMail(ctx, key, now)
+	if err != nil {
+		return 0, "queue_read_failed", err
+	}
 	for _, u := range pendingUIDs(uids, last) {
 		size, from, subject, err := c.uidFetchMeta(u)
 		if err != nil {
 			return applied, "imap_header_failed", err
 		}
-		var action *TrainMailAction
+		var actions []store.MailAction
 		if is12306Message(from, subject) && size <= maxMailBytes {
 			raw, err := c.uidFetchBodyPeek(u)
 			if err != nil || len(raw) == 0 {
@@ -221,26 +228,29 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 			}
 			from, subject, body, date := parseRawEmail(raw, now)
 			if is12306Message(from, subject) {
-				action = Parse12306Mail(subject, body, date, now)
+				actions = parseTrips(subject, body, date, now)
+				addr, parseErr := mail.ParseAddress(from)
+				for i := range actions {
+					if actions[i].Refund && (parseErr != nil || !trustedRailSender(addr.Address)) {
+						actions[i].Refund, actions[i].Review = false, true
+					}
+				}
 			}
 		}
 		cursor := strconv.FormatUint(u, 10)
-		if action == nil {
-			if err := m.store.SetMeta(ctx, key, cursor); err != nil {
-				return applied, "cursor_write_failed", err
-			}
-			continue
-		}
-		changed, err := m.store.ApplyMail(ctx, key, cursor, action.Card, action.DedupeKey, action.Seats, now)
-		if err != nil {
-			return applied, "card_write_failed", err
-		}
-		if changed {
-			applied++
+		if err := m.store.EnqueueMail(ctx, key, cursor, actions, now); err != nil {
+			return applied, "queue_write_failed", err
 		}
 	}
 	c.logout()
-	return applied, "", nil
+	n, warning, err := m.store.DrainMail(ctx, key, now)
+	if err != nil {
+		return applied, "card_write_failed", err
+	}
+	if reason != "invalid_card_skipped" {
+		reason = warning
+	}
+	return applied + n, reason, nil
 }
 
 // --- Minimal read-only IMAP4rev1 client (stdlib only) ---
@@ -617,11 +627,11 @@ func is12306Message(from, subject string) bool {
 }
 
 // TrainMailAction represents a parsed 12306 ticket upsert or refund deletion.
-type TrainMailAction struct {
-	Refund    bool
-	Seats     string
-	DedupeKey string
-	Card      *store.FlashCard
+type TrainMailAction = store.MailAction
+
+func trustedRailSender(address string) bool {
+	address = strings.ToLower(address)
+	return address == "12306@rails.com.cn" || strings.HasSuffix(address, "@12306.cn")
 }
 
 var (
@@ -636,11 +646,48 @@ var (
 	refundConfirmRE = regexp.MustCompile(`(已退票|退票成功|办理退票手续成功|退票业务已办理|成功办理退票)`)
 )
 
-func isRefundMail(subject, body string) bool {
-	if strings.Contains(subject, "退票") && !strings.Contains(subject, "购票") && !strings.Contains(subject, "支付") {
-		return true
+var refundUncertain = regexp.MustCompile(`失败|未成功|未退票|未完成|未办理|不成功|不予|取消退票|处理中|受理中|审核中|待审核|待确认|申请中|异常|尚未|如果|若已|如已|是否|未能|不能|无法`)
+var legTrain = regexp.MustCompile(`[GDCZTKYL][0-9]{1,4}(次|\b)`)
+var legDate = regexp.MustCompile(`20\d{2}[年/-]\d{1,2}[月/-]\d{1,2}日?|\d{1,2}月\d{1,2}日?`)
+
+// Group by train occurrence. A date between trains belongs to the next
+// leg in date-first itineraries. Same-day transfers inherit the last date.
+func parseTrips(subject, body string, date, now time.Time) []store.MailAction {
+	matches := legTrain.FindAllStringIndex(body, 33)
+	if len(matches) > 32 {
+		return nil
 	}
-	return refundConfirmRE.MatchString(body)
+	if len(matches) == 0 {
+		matches = [][]int{{0, 0}}
+	} else if len(matches) > 1 {
+		subject = legTrain.ReplaceAllString(legDate.ReplaceAllString(subject, ""), "")
+	}
+	dateFirst := legDate.MatchString(body[:matches[0][0]])
+	start, inherited := 0, ""
+	var actions []store.MailAction
+	for i, match := range matches {
+		end := len(body)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+			if dateFirst {
+				if loc := legDate.FindStringIndex(body[match[1]:end]); loc != nil {
+					end = match[1] + loc[0]
+				}
+			}
+		}
+		part := body[start:end]
+		start = end
+		if d := legDate.FindString(part); d != "" {
+			inherited = d
+		} else {
+			part = inherited + " " + part
+		}
+		if a := Parse12306Mail(subject, part, date, now); a != nil {
+			a.EventMS = min(date.UnixMilli(), now.UnixMilli())
+			actions = append(actions, *a)
+		}
+	}
+	return actions
 }
 
 // Parse12306Mail extracts structured train flash card or refund action from 12306 mail text.
@@ -676,7 +723,8 @@ func Parse12306Mail(subject, body string, mailDate, now time.Time) *TrainMailAct
 			}
 		}
 	}
-	if !hasDate {
+	dayCheck := time.Date(year, time.Month(month), day, 0, 0, 0, 0, loc)
+	if !hasDate || dayCheck.Day() != day {
 		return nil
 	}
 
@@ -688,7 +736,10 @@ func Parse12306Mail(subject, body string, mailDate, now time.Time) *TrainMailAct
 		seats = append(seats, match[1]+"车"+strings.TrimSuffix(match[2], "号"))
 	}
 	seatList := strings.Join(store.TrainSeats(strings.Join(seats, "、")), "、")
-	if isRefundMail(subject, body) {
+	if strings.Contains(subject, "退票") || refundConfirmRE.MatchString(body) || strings.Contains(body, "退票申请") || strings.Contains(body, "退票失败") {
+		if !refundConfirmRE.MatchString(combined) || refundUncertain.MatchString(combined) {
+			return &TrainMailAction{Review: true, DedupeKey: dedupeKey}
+		}
 		return &TrainMailAction{Refund: true, DedupeKey: dedupeKey, Seats: seatList}
 	}
 

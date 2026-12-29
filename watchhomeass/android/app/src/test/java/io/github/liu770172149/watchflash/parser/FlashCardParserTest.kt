@@ -39,7 +39,7 @@ class FlashCardParserTest {
 
     @Test
     fun parsesTrainMovieAndHospitalNotices() {
-        val train = FlashCardParser.parseAuto("铁路12306", "2026年12月30日G1234次，上海虹桥站开往杭州东站，14:20开，05车08F号，检票口A3")
+        val train = FlashCardParser.parseAuto("铁路12306", "2026年12月30日G1234次，上海虹桥站开往杭州东站，14:20开，05车08F号，检票口A3", java.time.Instant.parse("2026-12-28T00:00:00Z").toEpochMilli())
         assertNotNull(train)
         assertEquals("train", train!!.category)
         assertEquals("train:2026-12-30:G1234", train.dedupeKey)
@@ -123,5 +123,32 @@ class FlashCardParserTest {
         assertTrue(GatewayApi.revoked(denied, "gateway"))
         assertFalse(GatewayApi.revoked(denied, "other"))
         assertFalse(shouldRetry(denied, 0))
+    }
+
+    @Test
+    fun isolatesTrainLegsAndUsesDepartureTime() {
+        val now = java.time.Instant.parse("2026-12-28T00:00:00Z").toEpochMilli()
+        val cards = FlashCardParser.parseAll("铁路", "12月30日G88次 14:00开 05车01A号 检票口A3，1月2日G89次 06车02B号 检票口B6", now)
+        assertEquals(2, cards.size)
+        assertEquals(60L * 3600, cards[0].ttlSec)
+        assertEquals("05车01A", cards[0].primaryCode)
+        assertFalse(cards[0].detail.contains("B6"))
+        assertEquals("train:2027-01-02:G89", cards[1].dedupeKey)
+        assertEquals("06车02B", cards[1].primaryCode)
+        assertNull(FlashCardParser.parseAuto("铁路", "2026年12月26日G88次 14:00开 检票口B6", now))
+        assertNull(FlashCardParser.parseAuto("铁路", "2026年2月30日G88次 检票口B6", now))
+    }
+
+    @Test
+    fun separatesVisitsAndLimitsOfflineMirrors() {
+        val now = java.time.Instant.parse("2026-12-28T00:00:00Z").toEpochMilli()
+        fun key(num: String, count: Int, source: String = "sms") =
+            FlashCardParser.parseAll("医院", "2诊室 就诊号$num 前方还有${count}人", now, source).single().dedupeKey
+        assertEquals(key("A12", 3), key("A12", 2))
+        assertFalse(key("A12", 3) == key("B18", 3))
+        assertFalse(key("A12", 3) == key("A12", 3, "com.tencent.mm"))
+        val mirror = SentWindow { now }
+        assertTrue(mirror.claim("first"))
+        assertFalse(mirror.claim("first"))
     }
 }

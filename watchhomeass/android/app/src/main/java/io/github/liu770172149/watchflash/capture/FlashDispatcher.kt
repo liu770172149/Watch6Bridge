@@ -58,6 +58,7 @@ object FlashDispatcher {
     val listenerConnected: StateFlow<Boolean> = _listenerConnected
 
     private val sent = SentWindow()
+    private val mirrored = SentWindow()
 
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
@@ -73,6 +74,7 @@ object FlashDispatcher {
         context: Context, pkg: String, title: String?, body: String?, onComplete: (() -> Unit)? = null
     ) {
         val app = context.applicationContext
+        val capturedAt = System.currentTimeMillis()
         scope.launch {
             val channel = if (pkg == "sms") "短信" else "通知"
             try {
@@ -82,25 +84,34 @@ object FlashDispatcher {
                     record(channel, "已拦截敏感消息")
                     return@launch
                 }
-                val card = FlashCardParser.parseAuto(title, body) ?: return@launch
+                val cards = FlashCardParser.parseAll(title, body, capturedAt, pkg)
                 val cred = prefs.loadCredential() ?: return@launch
                 if (cred.expiresAt > 0 && cred.expiresAt <= System.currentTimeMillis() / 1000) return@launch
-                val identity = listOf(cred.deviceId, card.dedupeKey, card.primaryCode, card.detail).joinToString("|")
-                val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
-                    .joinToString("") { "%02x".format(it) }
-                if (sent.contains(key)) return@launch
-                val payload = JSONObject().put("pkg", pkg).put("category", card.category)
-                    .put("title", card.title).put("primary", card.primaryCode).put("detail", card.detail)
-                    .put("dedupe", card.dedupeKey).put("until", System.currentTimeMillis() / 1000 + card.ttlSec)
-                val (iv, cipher) = prefs.encryptToken(payload.toString(), "flash:" + cred.deviceId)
-                val input = Data.Builder().putString("device", cred.deviceId).putString("key", key)
-                    .putString("iv", iv).putString("cipher", cipher).build()
-                val work = OneTimeWorkRequest.Builder(FlashUploadWorker::class.java)
-                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
-                    .setInputData(input).build()
-                WorkManager.getInstance(app).enqueueUniqueWork("flash-$key", ExistingWorkPolicy.KEEP, work)
-                    .result.get(4, TimeUnit.SECONDS)
+                val deadline = android.os.SystemClock.elapsedRealtime() + 4000L
+                for (card in cards) {
+                    val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                    val identity = listOf(cred.deviceId, card.dedupeKey, card.primaryCode, card.detail).joinToString("|")
+                    val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+                        .joinToString("") { "%02x".format(it) }
+                    if (sent.contains(key)) continue
+                    if (prefs.watchMirrorNotifyEnabled && mirrored.claim(key)) {
+                        runCatching { postWatchMirrorNotification(app, card) }
+                            .onFailure { record(channel, "本地提醒失败") }
+                    }
+                    val payload = JSONObject().put("pkg", pkg).put("category", card.category)
+                        .put("title", card.title).put("primary", card.primaryCode).put("detail", card.detail)
+                        .put("dedupe", card.dedupeKey).put("until", capturedAt / 1000 + card.ttlSec)
+                        .put("eventMs", capturedAt).put("eventId", java.util.UUID.randomUUID().toString())
+                    val (iv, cipher) = prefs.encryptToken(payload.toString(), "flash:" + cred.deviceId)
+                    val input = Data.Builder().putString("device", cred.deviceId).putString("key", key)
+                        .putString("iv", iv).putString("cipher", cipher).build()
+                    val work = OneTimeWorkRequest.Builder(FlashUploadWorker::class.java)
+                        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                        .setInputData(input).build()
+                    WorkManager.getInstance(app).enqueueUniqueWork("flash-$key", ExistingWorkPolicy.KEEP, work)
+                        .result.get(remaining.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+                }
             } catch (_: Exception) {
                 record(channel, "后台任务登记未确认")
             } finally {
@@ -142,7 +153,7 @@ object FlashDispatcher {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle(if (details) "$catLabel · ${card.title}" else "腕上闪卡")
-            .setContentText(if (details) content else "收到新闪卡，请打开应用查看")
+            .setContentText(if (details) content else "收到新闪卡，联网后同步")
             .setAutoCancel(true)
             .build()
         val id = (card.dedupeKey.ifEmpty { card.primaryCode }).hashCode()
@@ -156,6 +167,12 @@ internal class SentWindow(private val clock: () -> Long = { android.os.SystemClo
     @Synchronized fun contains(key: String): Boolean {
         val time = recent[key] ?: return false
         return clock() - time < 60_000L
+    }
+
+    @Synchronized fun claim(key: String): Boolean {
+        if (contains(key)) return false
+        success(key)
+        return true
     }
 
     @Synchronized fun success(key: String) {
@@ -183,8 +200,16 @@ class FlashUploadWorker(context: Context, params: WorkerParameters) : Worker(con
         val card = ParsedFlashCard(payload.getString("category"), payload.getString("title"),
             payload.getString("primary"), payload.getString("detail"), payload.getString("dedupe"), ttl)
         try {
-            GatewayApi.upsertCard(cred.serverUrl, cred.deviceToken, card)
+            // 0.1.1 stored an absolute deadline based on a fixed lifetime.
+            val oldTtl = if (card.category == "parcel") FlashCardParser.TTL_PARCEL_SEC else FlashCardParser.TTL_DEFAULT_SEC
+            val eventMs = payload.optLong("eventMs", (payload.getLong("until") - oldTtl) * 1000)
+            val eventId = payload.optString("eventId", id.toString())
+            GatewayApi.upsertCard(cred.serverUrl, cred.deviceToken, card, eventMs, eventId)
         } catch (e: Exception) {
+            if (e is GatewayApiException && e.status == 409 && e.code == "event_superseded" && e.gatewayId == cred.gatewayId) {
+                FlashDispatcher.record("后台", "重复或过时的更新已忽略")
+                return Result.success()
+            }
             if (GatewayApi.revoked(e, cred.gatewayId)) {
                 prefs.clearCredential(cred.deviceId)
                 FlashDispatcher.record("后台", "授权失效，请重新配对")
@@ -196,9 +221,6 @@ class FlashUploadWorker(context: Context, params: WorkerParameters) : Worker(con
         }
         FlashDispatcher.markSent(key)
         FlashDispatcher.record("后台", "已推送[${card.category}]")
-        if (prefs.watchMirrorNotifyEnabled && prefs.loadCredential()?.deviceId == cred.deviceId) {
-            runCatching { FlashDispatcher.postWatchMirrorNotification(applicationContext, card) }
-        }
         return Result.success()
     }
 }

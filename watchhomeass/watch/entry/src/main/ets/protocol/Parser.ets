@@ -267,36 +267,7 @@ export function parseDashboardResponse(raw: string): DashboardData {
     }
   }
 
-  const flashCards: FlashCard[] = [];
-  const rawFlash: RawFlashCard[] = Array.isArray(obj.flashCards) ? obj.flashCards : [];
-  for (let k: number = 0; k < rawFlash.length; k++) {
-    const rf: RawFlashCard = rawFlash[k];
-    if (rf === null || typeof rf !== 'object' || !isNonEmptyString(rf.id) || !isNonEmptyString(rf.title) || !isNonEmptyString(rf.primaryCode)) {
-      continue;
-    }
-    const cat: FlashCardCategory | null =
-      rf.category === 'parcel' ||
-      rf.category === 'train' ||
-      rf.category === 'movie' ||
-      rf.category === 'hospital' ||
-      rf.category === 'note'
-        ? rf.category
-        : null;
-    if (cat === null) {
-      continue;
-    }
-    flashCards.push({
-      version: typeof rf.version === 'string' ? rf.version : '',
-      id: rf.id as string,
-      category: cat,
-      title: rf.title as string,
-      primaryCode: rf.primaryCode as string,
-      detail: typeof rf.detail === 'string' ? rf.detail : '',
-      source: typeof rf.source === 'string' ? rf.source : '',
-      expiresAt: typeof rf.expiresAt === 'number' && Number.isFinite(rf.expiresAt) ? rf.expiresAt : 0,
-      updatedAt: typeof rf.updatedAt === 'string' ? rf.updatedAt : ''
-    });
-  }
+  const flashCards: FlashCard[] = readFlashCards(obj);
 
   return {
     schemaVersion: 1,
@@ -480,4 +451,48 @@ export function decodePendingOperation(raw: string): PendingOperation | null {
   } catch (_) {
     return null;
   }
+}
+
+export function parseFlashResponse(raw: string, gatewayId: string): FlashCard[] {
+  const obj: RawDashboard = JSON.parse(raw) as RawDashboard;
+  if (obj === null || obj.schemaVersion !== 1 || obj.gatewayId !== gatewayId || !Array.isArray(obj.flashCards)) {
+    throw new Error('闪卡响应无效');
+  }
+  const cards: FlashCard[] = readFlashCards(obj);
+  if (cards.length !== obj.flashCards.length) { throw new Error('闪卡数据不完整'); }
+  return cards;
+}
+
+function readFlashCards(obj: RawDashboard): FlashCard[] {
+  const flashCards: FlashCard[] = [];
+  const rawFlash: RawFlashCard[] = Array.isArray(obj.flashCards) ? obj.flashCards : [];
+  for (let k: number = 0; k < rawFlash.length; k++) {
+    const rf: RawFlashCard = rawFlash[k];
+    if (rf === null || typeof rf !== 'object' || !isNonEmptyString(rf.id) || !isNonEmptyString(rf.title) || !isNonEmptyString(rf.primaryCode)) {
+      continue;
+    }
+    const cat: FlashCardCategory | null =
+      rf.category === 'parcel' ||
+      rf.category === 'train' ||
+      rf.category === 'movie' ||
+      rf.category === 'hospital' ||
+      rf.category === 'note'
+        ? rf.category
+        : null;
+    if (cat === null) {
+      continue;
+    }
+    flashCards.push({
+      version: typeof rf.version === 'string' ? rf.version : '',
+      id: rf.id as string,
+      category: cat,
+      title: rf.title as string,
+      primaryCode: rf.primaryCode as string,
+      detail: typeof rf.detail === 'string' ? rf.detail : '',
+      source: typeof rf.source === 'string' ? rf.source : '',
+      expiresAt: typeof rf.expiresAt === 'number' && Number.isFinite(rf.expiresAt) ? rf.expiresAt : 0,
+      updatedAt: typeof rf.updatedAt === 'string' ? rf.updatedAt : ''
+    });
+  }
+  return flashCards;
 }

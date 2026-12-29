@@ -574,6 +574,38 @@ export class AppController {
     }
   }
 
+  // Explicit foreground read. Never refresh the HA freshness timestamp here.
+  async refreshFlashCards(): Promise<boolean> {
+    const c: StoredCredential | null = this.cred;
+    if (c === null || !this.isDashboardActive() || this.flashDeleting || this.actionWorking ||
+      this.credentialWorking || AppStorage.get<boolean>('refreshing') === true) { return false; }
+    this.invalidateHold();
+    const epoch: number = ++this.flashEpoch;
+    const current = (): boolean => this.flashEpoch === epoch && this.isDashboardActive() && this.cred === c;
+    AppStorage.setOrCreate('refreshing', true);
+    try {
+      await this.netMonitor.ensureRoute();
+      if (!current()) { return false; }
+      const cards: FlashCard[] = await this.client.getFlashCards(c.serverUrl, c.deviceToken, c.gatewayId, current);
+      if (!current()) { return false; }
+      this.flashCards = cards;
+      this.pruneFlashCards();
+      this.showBanner('闪卡已刷新', 'info', 1800);
+      return true;
+    } catch (error) {
+      if (!current()) { return false; }
+      const apiErr: ApiErrorInfo = toApiError(error as Object);
+      if (shouldClearCredentialOnError(apiErr, c)) {
+        await this.handleCommonError(apiErr, 'dashboard');
+      } else {
+        this.showBanner('闪卡刷新失败，已保留本地数据', 'warn', 3000);
+      }
+      return false;
+    } finally {
+      if (current()) { AppStorage.setOrCreate('refreshing', false); }
+    }
+  }
+
   async deleteFlashCard(cardId: string, expectedVersion: string = ''): Promise<boolean> {
     const c: StoredCredential | null = this.cred;
     if (c === null || this.flashDeleting || this.actionWorking || this.credentialWorking ||
@@ -602,6 +634,9 @@ export class AppController {
       const apiErr: ApiErrorInfo = toApiError(error as Object);
       if (shouldClearCredentialOnError(apiErr, c)) {
         await this.handleCommonError(apiErr, 'action');
+      } else if (apiErr.httpStatus === 409 && apiErr.gatewayId === c.gatewayId) {
+        this.showBanner('闪卡已更新，请重新核对', 'warn', 4000);
+        this.resumeRequested = true;
       } else {
         this.showBanner('销毁未确认，请刷新核对', 'warn', 4000);
       }
