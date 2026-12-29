@@ -91,7 +91,8 @@ object FlashCardParser {
         parseParcel(combined)?.let { return listOf(it) }
         if (trainHintRe.containsMatchIn(combined)) {
             if (combined.contains("退票成功") || combined.contains("已退票")) return emptyList()
-            val legs = legTrain.findAll(text).take(33).toList()
+            val masked = gateRe.replace(text) { " ".repeat(it.value.length) }
+            val legs = legTrain.findAll(masked).take(33).toList()
             if (legs.size > 32) return emptyList()
             if (legs.size > 1) {
                 val dateFirst = legDate.containsMatchIn(text.substring(0, legs.first().range.first))

@@ -128,10 +128,11 @@ class FlashCardParserTest {
     @Test
     fun isolatesTrainLegsAndUsesDepartureTime() {
         val now = java.time.Instant.parse("2026-12-28T00:00:00Z").toEpochMilli()
-        val cards = FlashCardParser.parseAll("铁路", "12月30日G88次 14:00开 05车01A号 检票口A3，1月2日G89次 06车02B号 检票口B6", now)
+        val cards = FlashCardParser.parseAll("铁路", "12月30日G88次 14:00开 05车01A号 检票口C3，1月2日G89次 06车02B号 检票口B6", now)
         assertEquals(2, cards.size)
         assertEquals(60L * 3600, cards[0].ttlSec)
         assertEquals("05车01A", cards[0].primaryCode)
+        assertTrue(cards[0].detail.contains("C3"))
         assertFalse(cards[0].detail.contains("B6"))
         assertEquals("train:2027-01-02:G89", cards[1].dedupeKey)
         assertEquals("06车02B", cards[1].primaryCode)

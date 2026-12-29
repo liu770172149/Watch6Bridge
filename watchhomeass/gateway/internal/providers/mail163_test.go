@@ -363,9 +363,9 @@ func TestMailLegIsolationAndRefundEvidence(t *testing.T) {
 			t.Fatalf("unverified refund accepted: %s", subject)
 		}
 	}
-	trips := parseTrips("网上购票", "12月30日G88次 05车08A号 检票口A3，G89次 06车01B号，1月2日G90次 07车03C号", now, now)
+	trips := parseTrips("网上购票", "12月30日G88次 05车08A号 检票口D2，G89次 06车01B号，1月2日G90次 07车03C号", now, now)
 	if len(trips) != 3 || trips[0].Card.PrimaryCode != "05车08A" || trips[1].Card.PrimaryCode != "06车01B" ||
-		trips[2].DedupeKey != "train:2027-01-02:G90" || strings.Contains(trips[1].Card.Detail, "A3") {
+		trips[2].DedupeKey != "train:2027-01-02:G90" || !strings.Contains(trips[0].Card.Detail, "D2") || strings.Contains(trips[1].Card.Detail, "D2") {
 		t.Fatalf("mixed legs: %+v", trips)
 	}
 }
@@ -378,6 +378,24 @@ func TestMailQueueIsolationAndStaleRetry(t *testing.T) {
 	}
 	defer st.Close()
 	now := time.Now()
+	if err := st.DeferFetch(ctx, "fetch", "101", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnqueueMail(ctx, "fetch", "102", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if uid, _, err := st.RetryUID(ctx, "fetch"); err != nil || uid != 101 {
+		t.Fatal("failed UID lost")
+	}
+	if err := st.EnqueueMail(ctx, "fetch", "101", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if cursor, err := st.GetMeta(ctx, "fetch"); err != nil || cursor != "102" {
+		t.Fatal("retry rewound the cursor")
+	}
+	if uid, _, err := st.RetryUID(ctx, "fetch"); err != nil || uid != 0 {
+		t.Fatal("successful retry left pending")
+	}
 	before := now.Add(-time.Minute).UnixMilli()
 	card := store.FlashCard{Category: "train", DedupeKey: "train:test", Source: "phone_auto", Title: "G88", PrimaryCode: "05车08A", Detail: "检票口B6", ExpiresAt: now.Unix() + 3600, EventMS: before, EventID: "new"}
 	if _, err := st.UpsertFlashCard(ctx, card, "fixture", now); err != nil {

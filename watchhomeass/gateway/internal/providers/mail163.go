@@ -215,18 +215,38 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 	if err != nil {
 		return 0, "queue_read_failed", err
 	}
-	for _, u := range pendingUIDs(uids, last) {
+	retry, firstSeen, err := m.store.RetryUID(ctx, key)
+	if err != nil {
+		return applied, "queue_read_failed", err
+	}
+	pending := pendingUIDs(uids, last)
+	if retry != 0 {
+		pending = append(pending[:min(len(pending), maxMailsPerSync-1)], retry)
+	}
+	for _, u := range pending {
+		cursor := strconv.FormatUint(u, 10)
+		failed := func(code string) (int, string, error) {
+			if err := m.store.DeferFetch(ctx, key, cursor, now); err != nil {
+				return applied, "queue_write_failed", err
+			}
+			n, _, err := m.store.DrainMail(ctx, key, now)
+			return applied + n, code, err
+		}
 		size, from, subject, err := c.uidFetchMeta(u)
 		if err != nil {
-			return applied, "imap_header_failed", err
+			return failed("imap_header_failed")
 		}
 		var actions []store.MailAction
 		if is12306Message(from, subject) && size <= maxMailBytes {
 			raw, err := c.uidFetchBodyPeek(u)
 			if err != nil || len(raw) == 0 {
-				return applied, "imap_body_failed", errors.New("mail body unavailable")
+				return failed("imap_body_failed")
 			}
-			from, subject, body, date := parseRawEmail(raw, now)
+			fallback := now
+			if u == retry {
+				fallback = firstSeen
+			}
+			from, subject, body, date := parseRawEmail(raw, fallback)
 			if is12306Message(from, subject) {
 				actions = parseTrips(subject, body, date, now)
 				addr, parseErr := mail.ParseAddress(from)
@@ -237,7 +257,6 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 				}
 			}
 		}
-		cursor := strconv.FormatUint(u, 10)
 		if err := m.store.EnqueueMail(ctx, key, cursor, actions, now); err != nil {
 			return applied, "queue_write_failed", err
 		}
@@ -646,14 +665,18 @@ var (
 	refundConfirmRE = regexp.MustCompile(`(已退票|退票成功|办理退票手续成功|退票业务已办理|成功办理退票)`)
 )
 
-var refundUncertain = regexp.MustCompile(`失败|未成功|未退票|未完成|未办理|不成功|不予|取消退票|处理中|受理中|审核中|待审核|待确认|申请中|异常|尚未|如果|若已|如已|是否|未能|不能|无法`)
+var refundUncertain = regexp.MustCompile(`失败|未成功|未退票|未完成|未办理|不成功|不予|取消退票|处理中|受理中|审核中|待审核|待确认|申请中|异常|尚未|如果|若已|如已|是否|未能|不能|无法|退票成功后|退票成功前|未确认|未能成功|退票不成功|未实际退票|退票须知|退票规则|退票说明`)
 var legTrain = regexp.MustCompile(`[GDCZTKYL][0-9]{1,4}(次|\b)`)
 var legDate = regexp.MustCompile(`20\d{2}[年/-]\d{1,2}[月/-]\d{1,2}日?|\d{1,2}月\d{1,2}日?`)
 
 // Group by train occurrence. A date between trains belongs to the next
 // leg in date-first itineraries. Same-day transfers inherit the last date.
 func parseTrips(subject, body string, date, now time.Time) []store.MailAction {
-	matches := legTrain.FindAllStringIndex(body, 33)
+	// C3 and D2 are also valid gate labels. Mask them without moving byte offsets.
+	masked := gateRE.ReplaceAllStringFunc(body, func(gate string) string {
+		return strings.Repeat(" ", len(gate))
+	})
+	matches := legTrain.FindAllStringIndex(masked, 33)
 	if len(matches) > 32 {
 		return nil
 	}
@@ -736,8 +759,10 @@ func Parse12306Mail(subject, body string, mailDate, now time.Time) *TrainMailAct
 		seats = append(seats, match[1]+"车"+strings.TrimSuffix(match[2], "号"))
 	}
 	seatList := strings.Join(store.TrainSeats(strings.Join(seats, "、")), "、")
-	if strings.Contains(subject, "退票") || refundConfirmRE.MatchString(body) || strings.Contains(body, "退票申请") || strings.Contains(body, "退票失败") {
-		if !refundConfirmRE.MatchString(combined) || refundUncertain.MatchString(combined) {
+	// A purchase message can include refund instructions in its footer.
+	refundText, _, _ := strings.Cut(body, "温馨提示")
+	if strings.Contains(subject, "退票") || refundConfirmRE.MatchString(refundText) || strings.Contains(body, "退票申请") || strings.Contains(body, "退票失败") {
+		if !refundConfirmRE.MatchString(subject+"\n"+refundText) || refundUncertain.MatchString(subject+"\n"+refundText) {
 			return &TrainMailAction{Review: true, DedupeKey: dedupeKey}
 		}
 		return &TrainMailAction{Refund: true, DedupeKey: dedupeKey, Seats: seatList}

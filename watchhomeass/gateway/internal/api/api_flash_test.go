@@ -211,6 +211,13 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	if r := doJSON(t, srv, "DELETE", path, phonePair.DeviceToken, nil, "old"); r.Code != 409 {
 		t.Fatal("outdated phone deletion accepted")
 	}
+	admin := srv.AdminHandler("")
+	adminPath := "/admin/cards/" + dash.FlashCards[0].ID
+	for _, version := range []string{"", "obsolete"} {
+		if r := doJSON(t, admin, "DELETE", adminPath, "", map[string]string{"version": version}); r.Code != 409 {
+			t.Fatalf("admin deletion without current version: %d", r.Code)
+		}
+	}
 	delRec := doJSON(t, srv, "DELETE", path, watchPair.DeviceToken, nil, dash.FlashCards[0].Version)
 	if delRec.Code != 200 {
 		t.Fatalf("watch delete card failed: %d %s", delRec.Code, delRec.Body.String())

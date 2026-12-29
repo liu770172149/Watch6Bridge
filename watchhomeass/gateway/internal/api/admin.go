@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"watchhomeass/gateway/internal/config"
+	"watchhomeass/gateway/internal/store"
 )
 
 // AdminHandler must only be mounted on the private 0600 Unix socket. It is

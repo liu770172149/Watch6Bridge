@@ -323,7 +323,7 @@ function renderMail163Status(st){
  const box=$('mail163-status');if(!box)return;
  if(!st||!st.enabled){box.textContent='未启用';return;}
  const t=st.lastSyncAt?new Date(st.lastSyncAt*1000).toLocaleString():'尚未同步';
- const res=st.running?'同步中':st.lastResult==='ok'?('成功（本次处理 '+st.syncedCount+' 条）'):st.lastResult==='partial'?('部分完成（'+st.syncedCount+' 条）'+(st.lastError==='card_limit_pending'?'，闪卡已满，释放空间后自动重试':'，已跳过格式异常的行程')):st.lastResult==='error'?('已处理 '+st.syncedCount+' 条，失败：'+(st.lastError||'未知错误')):'等待首次同步';
+ const res=st.running?'同步中':st.lastResult==='ok'?('成功（本次处理 '+st.syncedCount+' 条）'):st.lastResult==='partial'?('部分完成（'+st.syncedCount+' 条）'+(st.lastError==='card_limit_pending'?'，闪卡已满，释放空间后自动重试':st.lastError==='invalid_card_skipped'?'，已跳过格式异常的行程':'，邮件读取失败，已安排重试')):st.lastResult==='error'?('已处理 '+st.syncedCount+' 条，失败：'+(st.lastError||'未知错误')):'等待首次同步';
  box.textContent='最近同步：'+t+' · '+res;
 }
 async function loadFlashTab(){
