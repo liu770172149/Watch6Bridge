@@ -653,6 +653,7 @@ func sanitizeFlashCard(c FlashCard, now time.Time) (FlashCard, error) {
 	c.DedupeKey = dedupe
 	return c, nil
 }
+
 var seatPattern = regexp.MustCompile(`[0-9]{1,2}车([0-9]{1,3}[A-Fa-f]?|无座|上铺|中铺|下铺)`)
 
 func TrainSeats(value string) []string {
@@ -857,6 +858,7 @@ func (s *Store) DeleteCardVersion(ctx context.Context, id, actor, version string
 	}
 	return tx.Commit()
 }
+
 // ApplyMail commits the mailbox cursor with the corresponding card mutation.
 func (s *Store) ApplyMail(ctx context.Context, key, cursor string, card *FlashCard, refundKey, refundSeats string, now time.Time) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)

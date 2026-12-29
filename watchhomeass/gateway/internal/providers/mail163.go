@@ -155,7 +155,8 @@ func (m *Mail163Syncer) SyncNow(ctx context.Context) (Mail163Status, error) {
 }
 
 func (m *Mail163Syncer) cursorKey(validity string) string {
-	return fmt.Sprintf("mail163:INBOX:%x:%s", sha256.Sum256([]byte(m.cfg.IMAPAddr+"|"+m.cfg.Username)), validity)
+	account := m.cfg.IMAPAddr + "|" + m.cfg.Username
+	return fmt.Sprintf("mail163:INBOX:%x:%s", sha256.Sum256([]byte(account)), validity)
 }
 
 func pendingUIDs(uids []uint64, last uint64) []uint64 {
