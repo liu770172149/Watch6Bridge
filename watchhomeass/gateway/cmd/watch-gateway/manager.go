@@ -86,11 +86,14 @@ func lanPrivateIPv4s() []string {
 	return out
 }
 func (m *manager) call(method, path string, body []byte) (int, []byte, error) {
+	return m.callWithTimeout(method, path, body, 5*time.Second)
+}
+func (m *manager) callWithTimeout(method, path string, body []byte, timeout time.Duration) (int, []byte, error) {
 	t := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", m.sock)
 	}}
 	defer t.CloseIdleConnections()
-	c := &http.Client{Transport: t, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
+	c := &http.Client{Transport: t, Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
 	r, e := http.NewRequest(method, "http://localhost"+path, bytes.NewReader(body))
 	if e != nil {
 		return 0, nil, e
@@ -351,6 +354,17 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]any{"configured": true, "entities": entities})
 		return
 	}
+	if r.Method == "POST" && path == "/api/mail163/sync" {
+		status, body, e := m.callWithTimeout("POST", "/admin/mail163/sync", nil, 25*time.Second)
+		if e != nil {
+			bad(w, 503, "网关尚未运行或同步超时")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch {
@@ -411,9 +425,6 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.Method == "GET" && path == "/api/mail163/status" {
 			adminPath = "/admin/mail163/status"
-		}
-		if r.Method == "POST" && path == "/api/mail163/sync" {
-			adminPath = "/admin/mail163/sync"
 		}
 		if r.Method == "POST" && strings.HasPrefix(path, "/api/devices/") {
 			p := strings.Split(strings.TrimPrefix(path, "/api/devices/"), "/")

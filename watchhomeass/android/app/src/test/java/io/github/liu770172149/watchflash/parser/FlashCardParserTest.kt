@@ -1,11 +1,13 @@
 package io.github.liu770172149.watchflash.parser
 
+import io.github.liu770172149.watchflash.net.GatewayApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
 
 class FlashCardParserTest {
     @Test
@@ -50,6 +52,31 @@ class FlashCardParserTest {
         assertNotNull(hospital)
         assertEquals("hospital", hospital!!.category)
         assertEquals("前方3人", hospital.primaryCode)
+    }
+
+    @Test
+    fun handlesCrossYearShortTrainDateAndHyphenatedSubject() {
+        val dec30 = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 30, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val train = FlashCardParser.parseAuto(
+            "网上购票系统-检票提醒",
+            "1月2日G88次列车即将检票，检票口B6",
+            nowMs = dec30
+        )
+        assertNotNull(train)
+        assertEquals("train:2027-01-02:G88", train!!.dedupeKey)
+        assertEquals("G88 列车", train.title)
+        assertEquals("检票口B6", train.primaryCode)
+    }
+
+    @Test
+    fun validatesGatewayCardIdUuidV4() {
+        assertTrue(GatewayApi.isValidCardId("00010203-0405-4607-8809-0a0b0c0d0e0f"))
+        assertFalse(GatewayApi.isValidCardId("../pair"))
+        assertFalse(GatewayApi.isValidCardId("00010203-0405-1607-8809-0a0b0c0d0e0f"))
+        assertFalse(GatewayApi.isValidCardId("not-a-uuid"))
     }
 
     @Test

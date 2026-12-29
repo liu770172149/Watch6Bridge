@@ -3,8 +3,8 @@ package io.github.liu770172149.watchflash.net
 import io.github.liu770172149.watchflash.parser.ParsedFlashCard
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URI
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -36,6 +36,10 @@ class GatewayApiException(val status: Int, val code: String, message: String) : 
 object GatewayApi {
     private const val CONNECT_TIMEOUT_MS = 8000
     private const val READ_TIMEOUT_MS = 8000
+    private const val MAX_RESPONSE_BYTES = 128 * 1024
+    private val UUID_V4_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+    fun isValidCardId(cardId: String): Boolean = UUID_V4_RE.matches(cardId)
 
     fun normalizeHttpsOrigin(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -122,12 +126,33 @@ object GatewayApi {
 
     fun deleteCard(serverUrl: String, token: String, cardId: String) {
         val base = normalizeHttpsOrigin(serverUrl)
+        if (!isValidCardId(cardId)) {
+            throw IllegalArgumentException("非法的闪卡 ID")
+        }
         requestJson("DELETE", "$base/watch/v1/cards/$cardId", token, null)
     }
 
     fun unpair(serverUrl: String, token: String) {
         val base = normalizeHttpsOrigin(serverUrl)
         requestJson("DELETE", "$base/watch/v1/pair", token, null)
+    }
+
+    private fun readBoundedText(stream: java.io.InputStream): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        stream.use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > MAX_RESPONSE_BYTES) {
+                    throw GatewayApiException(502, "response_too_large", "网关响应体积超过上限")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
     }
 
     private fun requestJson(method: String, urlStr: String, token: String?, body: JSONObject?): JSONObject {
@@ -153,9 +178,7 @@ object GatewayApi {
             }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val text = if (stream != null) {
-                BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { it.readText() }
-            } else ""
+            val text = if (stream != null) readBoundedText(stream) else ""
             val json = try {
                 if (text.isNotBlank()) JSONObject(text) else JSONObject()
             } catch (_: Exception) {

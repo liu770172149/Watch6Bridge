@@ -17,10 +17,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class CaptureLogItem(
     val time: String,
@@ -34,48 +37,89 @@ data class CaptureLogItem(
  */
 object FlashDispatcher {
     private const val CHANNEL_ID = "watch_flash_mirror"
+    private const val DEDUPE_WINDOW_MS = 60_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _logs = MutableStateFlow<List<CaptureLogItem>>(emptyList())
     val logs: StateFlow<List<CaptureLogItem>> = _logs
 
-    @Volatile
-    var listenerConnected: Boolean = false
+    private val _listenerConnected = MutableStateFlow(false)
+    val listenerConnected: StateFlow<Boolean> = _listenerConnected
+
+    private val recentDispatches = ConcurrentHashMap<String, Long>()
+
+    fun setListenerConnected(connected: Boolean) {
+        _listenerConnected.value = connected
+    }
 
     private fun record(channel: String, outcome: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
-        val next = (listOf(CaptureLogItem(ts, channel, outcome)) + _logs.value).take(20)
-        _logs.value = next
+        _logs.update { prev -> (listOf(CaptureLogItem(ts, channel, outcome)) + prev).take(20) }
     }
 
-    fun onIncomingMessage(context: Context, channel: String, title: String?, body: String?) {
+    private fun isDuplicateRecent(card: ParsedFlashCard, nowMs: Long): Boolean {
+        val key = "${card.dedupeKey}|${card.primaryCode}|${card.detail}"
+        // Prune stale entries occasionally to keep cache tiny.
+        if (recentDispatches.size > 64) {
+            recentDispatches.entries.removeIf { nowMs - it.value > DEDUPE_WINDOW_MS }
+        }
+        val prev = recentDispatches[key]
+        if (prev != null && nowMs - prev < DEDUPE_WINDOW_MS) {
+            return true
+        }
+        recentDispatches[key] = nowMs
+        return false
+    }
+
+    /** Returns true when async network dispatch was launched and will invoke onComplete. */
+    fun onIncomingMessage(
+        context: Context,
+        channel: String,
+        title: String?,
+        body: String?,
+        onComplete: (() -> Unit)? = null
+    ): Boolean {
         if (SensitiveFilter.isBlocked(title, body)) {
             record(channel, "已拦截敏感/验证码消息")
-            return
+            return false
         }
-        val parsed = FlashCardParser.parseAuto(title, body) ?: return
-        dispatchCard(context.applicationContext, channel, parsed)
+        val parsed = FlashCardParser.parseAuto(title, body) ?: return false
+        if (isDuplicateRecent(parsed, System.currentTimeMillis())) {
+            record(channel, "60秒内重复[${parsed.category}]已跳过")
+            return false
+        }
+        return dispatchCard(context.applicationContext, channel, parsed, onComplete)
     }
 
-    fun dispatchCard(context: Context, channel: String, card: ParsedFlashCard) {
+    fun dispatchCard(
+        context: Context,
+        channel: String,
+        card: ParsedFlashCard,
+        onComplete: (() -> Unit)? = null
+    ): Boolean {
         val appCtx = context.applicationContext
         val prefs = AppPrefs(appCtx)
         val cred = prefs.loadCredential()
         if (cred == null) {
             record(channel, "未配对网关，跳过上传")
-            return
+            return false
         }
         scope.launch {
             try {
-                GatewayApi.upsertCard(cred.serverUrl, cred.deviceToken, card)
+                withTimeout(9_000L) {
+                    GatewayApi.upsertCard(cred.serverUrl, cred.deviceToken, card)
+                }
                 record(channel, "已推送[${card.category}]")
                 if (prefs.watchMirrorNotifyEnabled) {
                     postWatchMirrorNotification(appCtx, card)
                 }
             } catch (e: Exception) {
                 record(channel, "推送失败(${e.javaClass.simpleName})")
+            } finally {
+                onComplete?.invoke()
             }
         }
+        return true
     }
 
     fun postWatchMirrorNotification(context: Context, card: ParsedFlashCard) {

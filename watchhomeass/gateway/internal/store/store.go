@@ -497,7 +497,7 @@ func (s *Store) Grant(ctx context.Context, id string, grants Grants) error {
 		return e
 	}
 	defer tx.Rollback()
-	r, e := tx.ExecContext(ctx, "UPDATE devices SET grants=? WHERE device_id=? AND revoked_at IS NULL", string(b), id)
+	r, e := tx.ExecContext(ctx, "UPDATE devices SET grants=? WHERE device_id=? AND revoked_at IS NULL AND role='watch'", string(b), id)
 	if e != nil {
 		return e
 	}
@@ -694,10 +694,19 @@ func (s *Store) UpsertFlashCard(ctx context.Context, card FlashCard, actor strin
 				expiresAt = existing.ExpiresAt
 			}
 			primaryCode := c.PrimaryCode
+			title := c.Title
+			if existing.Category == "train" && c.Category == "train" {
+				if strings.Contains(existing.Title, "→") && !strings.Contains(title, "→") {
+					title = existing.Title
+				}
+				if strings.Contains(existing.PrimaryCode, "车") && !strings.Contains(primaryCode, "车") {
+					mergedDetail = mergeFlashDetail(mergedDetail, primaryCode)
+					primaryCode = existing.PrimaryCode
+				}
+			}
 			if primaryCode == "" {
 				primaryCode = existing.PrimaryCode
 			}
-			title := c.Title
 			if title == "" {
 				title = existing.Title
 			}
@@ -800,7 +809,7 @@ func (s *Store) DeleteFlashCardByDedupe(ctx context.Context, dedupeKey, actor st
 		return 0, e
 	}
 	if n > 0 {
-		if e = audit(ctx, tx, actor, "flash_delete_dedupe", dedupeKey, "ok"); e != nil {
+		if e = audit(ctx, tx, actor, "flash_delete_dedupe", hash(dedupeKey)[:12], "ok"); e != nil {
 			return 0, e
 		}
 	}

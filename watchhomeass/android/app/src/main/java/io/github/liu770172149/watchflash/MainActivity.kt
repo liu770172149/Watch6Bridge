@@ -44,16 +44,23 @@ import io.github.liu770172149.watchflash.data.PhoneCredential
 import io.github.liu770172149.watchflash.net.GatewayApi
 import io.github.liu770172149.watchflash.net.RemoteFlashCard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val smsPermFlow = MutableStateFlow(false)
+
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) {
+        refreshPermissionState()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        refreshPermissionState()
         val prefs = AppPrefs(this)
         setContent {
             MaterialTheme {
@@ -64,13 +71,21 @@ class MainActivity : ComponentActivity() {
                         onOpenNotificationAccess = {
                             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         },
-                        hasSmsPermission = {
-                            checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
-                        }
+                        smsPermissionFlow = smsPermFlow
                     )
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPermissionState()
+    }
+
+    private fun refreshPermissionState() {
+        smsPermFlow.value =
+            checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun requestRuntimePermissions() {
@@ -87,10 +102,12 @@ private fun MainScreen(
     prefs: AppPrefs,
     onRequestRuntimePerms: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
-    hasSmsPermission: () -> Boolean
+    smsPermissionFlow: StateFlow<Boolean>
 ) {
     val scope = rememberCoroutineScope()
     val logs by FlashDispatcher.logs.collectAsState()
+    val listenerConnected by FlashDispatcher.listenerConnected.collectAsState()
+    val hasSmsPerm by smsPermissionFlow.collectAsState()
 
     var cred by remember { mutableStateOf(prefs.loadCredential()) }
     var serverUrl by remember { mutableStateOf(prefs.lastServerUrl) }
@@ -224,7 +241,7 @@ private fun MainScreen(
                     mirrorOn = it; prefs.watchMirrorNotifyEnabled = it
                 }
                 Text(
-                    "通知服务：${if (FlashDispatcher.listenerConnected) "已连接" else "未连接"} ｜ 短信权限：${if (hasSmsPermission()) "已授予" else "未授予"}",
+                    "通知服务：${if (listenerConnected) "已连接" else "未连接"} ｜ 短信权限：${if (hasSmsPerm) "已授予" else "未授予"}",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

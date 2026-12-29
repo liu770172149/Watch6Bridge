@@ -11,15 +11,15 @@ import io.github.liu770172149.watchflash.parser.FlashCardParser
  */
 class FlashNotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
-        FlashDispatcher.listenerConnected = true
+        FlashDispatcher.setListenerConnected(true)
     }
 
     override fun onListenerDisconnected() {
-        FlashDispatcher.listenerConnected = false
+        FlashDispatcher.setListenerConnected(false)
     }
 
     override fun onDestroy() {
-        FlashDispatcher.listenerConnected = false
+        FlashDispatcher.setListenerConnected(false)
         super.onDestroy()
     }
 

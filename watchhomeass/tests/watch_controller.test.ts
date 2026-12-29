@@ -362,6 +362,43 @@ async function main(): Promise<void> {
   expect(AppStorage.get('hasSyncedOnce'), true, 'successful sync sets hasSyncedOnce true even with empty groups');
   app.onDestroy();
 
+  // Temporary flash cards: dashboard populates flashCards and deleteFlashCard issues DELETE /cards/<id> and removes card locally.
+  app = await setup();
+  const flashId = '00010203-0405-4607-8809-0a0b0c0d0e0f';
+  const deletedCardPaths: string[] = [];
+  hooks.http = async (url, opts) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/dashboard')) {
+      return json(200, {
+        ...base,
+        revision: 2,
+        staleAfterSec: 30,
+        groups: [{ id: 'mock_group', title: 'Test', items: [low] }],
+        flashCards: [{
+          id: flashId,
+          category: 'parcel',
+          title: '菜鸟驿站',
+          primaryCode: '12-3-4567',
+          detail: '快递取件码',
+          source: 'phone_auto',
+          expiresAt: 2000000000
+        }]
+      });
+    }
+    if (path === '/watch/v1/cards/' + flashId && opts.method === http.RequestMethod.DELETE) {
+      deletedCardPaths.push(path);
+      return json(200, { ...base, deleted: true });
+    }
+    throw Error('unexpected route ' + path);
+  };
+  expect(await app.refreshDashboard(true), true, 'flash dashboard sync');
+  expect((AppStorage.get<unknown[]>('flashCards') ?? []).length, 1, 'flash card stored in AppStorage');
+  expect(await app.deleteFlashCard(flashId), true, 'deleteFlashCard succeeds');
+  expect(deletedCardPaths.length, 1, 'DELETE /watch/v1/cards/<id> sent once');
+  expect((AppStorage.get<unknown[]>('flashCards') ?? []).length, 0, 'flash card removed from AppStorage');
+  expect(AppStorage.get('bannerKind'), 'success', 'deleteFlashCard shows success banner');
+  app.onDestroy();
+
   console.log('Controller regression assertions passed: ' + passed);
 }
 function notBusy(): boolean { return AppStorage.get('busyActionId') === ''; }

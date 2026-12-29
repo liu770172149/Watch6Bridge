@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/text/encoding/simplifiedchinese"
+
 	"watchhomeass/gateway/internal/config"
 	"watchhomeass/gateway/internal/store"
 )
@@ -55,7 +57,8 @@ func selfSignedTLS(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 func TestParse12306Mail(t *testing.T) {
 	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.FixedZone("CST", 8*3600))
-	body := "尊敬的旅客：您已成功购买2026年12月30日G1234次列车，上海虹桥站开往杭州东站，14:20开，05车08F号，检票口A3。"
+	// Must NOT misclassify normal ticket email containing standard "如需退票或改签" disclaimer.
+	body := "尊敬的旅客：您已成功购买2026年12月30日G1234次列车，上海虹桥站开往杭州东站，14:20开，05车08F号，检票口A3。温馨提示：如需办理退票或改签请在发车前操作。"
 	act := Parse12306Mail("网上购票系统-用户支付通知", body, now, now)
 	if act == nil || act.Refund || act.Card == nil {
 		t.Fatalf("expected ticket action, got %+v", act)
@@ -79,7 +82,7 @@ func TestParse12306Mail(t *testing.T) {
 	}
 }
 
-func TestMail163SyncerRequiresRFC2971IDAndAppliesRefund(t *testing.T) {
+func TestMail163SyncerRequiresRFC2971IDAndAppliesGBKAndRefund(t *testing.T) {
 	cert, pool := selfSignedTLS(t)
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
 	if err != nil {
@@ -89,12 +92,38 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesRefund(t *testing.T) {
 
 	futureDate := time.Now().AddDate(0, 0, 2)
 	dateCN := fmt.Sprintf("%04d年%02d月%02d日", futureDate.Year(), int(futureDate.Month()), futureDate.Day())
-	ticketBody := base64.StdEncoding.EncodeToString([]byte("您已购买" + dateCN + "G5678次，北京南站至上海虹桥站，09:15开，03车12A号。"))
-	ticketRaw := "From: 12306@rails.com.cn\r\nSubject: =?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte("12306购票成功通知")) + "?=\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + ticketBody
+	gbkEnc := simplifiedchinese.GB18030.NewEncoder()
+	gbkSubj, err := gbkEnc.Bytes([]byte("网上购票系统-用户支付通知"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gbkPlain, err := gbkEnc.Bytes([]byte("您已购买" + dateCN + "G5678次，北京南站至上海虹桥站，09:15开，03车12A号。如需退票请提前办理。"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticketRaw := "From: 12306@rails.com.cn\r\nSubject: =?GBK?B?" + base64.StdEncoding.EncodeToString(gbkSubj) + "?=\r\nContent-Type: text/plain; charset=gb2312\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(gbkPlain)
 	refundRaw := "From: 12306@rails.com.cn\r\nSubject: 12306退票通知\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n" + dateCN + "G5678次列车已退票成功。"
+	oversizedPromo := "From: promo@example.com\r\nSubject: Big Ad\r\n\r\n" + strings.Repeat("X", maxMailBytes+1024)
+
+	type mockMail struct {
+		raw  string
+		hdr  string
+		size int
+	}
+	makeMock := func(raw string) mockMail {
+		idx := strings.Index(raw, "\r\n\r\n")
+		hdr := raw
+		if idx > 0 {
+			hdr = raw[:idx+2]
+		}
+		return mockMail{raw: raw, hdr: hdr, size: len(raw)}
+	}
 
 	var mu sync.Mutex
-	mails := map[string]string{"101": ticketRaw}
+	mails := map[string]mockMail{
+		"100": makeMock(oversizedPromo),
+		"101": makeMock(ticketRaw),
+	}
 	sawID := false
 
 	go func() {
@@ -147,11 +176,18 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesRefund(t *testing.T) {
 						}
 						mu.Unlock()
 						_, _ = fmt.Fprintf(c, "* SEARCH %s\r\n%s OK SEARCH completed\r\n", strings.Join(uids, " "), tag)
+					case strings.HasPrefix(upper, "UID FETCH ") && strings.Contains(upper, "RFC822.SIZE"):
+						f := strings.Fields(rest)
+						uid := f[2]
+						mu.Lock()
+						m := mails[uid]
+						mu.Unlock()
+						_, _ = fmt.Fprintf(c, "* 1 FETCH (UID %s RFC822.SIZE %d BODY[HEADER.FIELDS (FROM SUBJECT)] {%d}\r\n%s)\r\n%s OK FETCH completed\r\n", uid, m.size, len(m.hdr), m.hdr, tag)
 					case strings.HasPrefix(upper, "UID FETCH "):
 						f := strings.Fields(rest)
 						uid := f[2]
 						mu.Lock()
-						raw := mails[uid]
+						raw := mails[uid].raw
 						mu.Unlock()
 						_, _ = fmt.Fprintf(c, "* 1 FETCH (UID %s BODY[] {%d}\r\n%s)\r\n%s OK FETCH completed\r\n", uid, len(raw), raw, tag)
 					case strings.HasPrefix(upper, "LOGOUT"):
@@ -193,7 +229,7 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesRefund(t *testing.T) {
 
 	status, err := syncer.SyncNow(context.Background())
 	if err != nil || status.LastResult != "ok" || status.SyncedCount != 1 {
-		t.Fatalf("expected 1 synced ticket, got status=%+v err=%v", status, err)
+		t.Fatalf("expected 1 synced GBK ticket after skipping oversized mail, got status=%+v err=%v", status, err)
 	}
 	mu.Lock()
 	if !sawID {
@@ -202,13 +238,13 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesRefund(t *testing.T) {
 	mu.Unlock()
 
 	cards, err := st.ListActiveFlashCards(context.Background(), time.Now())
-	if err != nil || len(cards) != 1 || cards[0].PrimaryCode != "03车12A" {
-		t.Fatalf("unexpected cards after ticket sync: %+v err=%v", cards, err)
+	if err != nil || len(cards) != 1 || cards[0].PrimaryCode != "03车12A" || cards[0].Title != "G5678 北京南→上海虹桥" {
+		t.Fatalf("unexpected cards after GBK ticket sync: %+v err=%v", cards, err)
 	}
 
 	// Second sync with refund email should remove the train card.
 	mu.Lock()
-	mails["102"] = refundRaw
+	mails["102"] = makeMock(refundRaw)
 	mu.Unlock()
 	status, err = syncer.SyncNow(context.Background())
 	if err != nil || status.LastResult != "ok" || status.SyncedCount != 1 {

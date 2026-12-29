@@ -95,11 +95,17 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 		t.Fatalf("phone pair failed: %d %s", rec.Code, rec.Body.String())
 	}
 	var phonePair struct {
+		DeviceID    string `json:"deviceId"`
 		DeviceToken string `json:"deviceToken"`
 		Role        string `json:"role"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &phonePair); err != nil || phonePair.Role != store.RolePhone {
 		t.Fatalf("unexpected phone pair response: %s", rec.Body.String())
+	}
+
+	// Admin Grant must refuse assigning HA/WOL item grants to a phone-role device.
+	if err := srv.Grant(context.Background(), phonePair.DeviceID, []string{"gw_ok"}); err == nil {
+		t.Fatal("expected Grant to reject phone-role device")
 	}
 
 	// Phone must be forbidden from dashboard and actions.
@@ -140,7 +146,7 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 		t.Fatalf("expected 403 for watch POST card, got %d", r.Code)
 	}
 
-	// 3. Phone creates a train card, then updates via same dedupeKey with gate info.
+	// 3. Phone creates a full train card, then receives a gate-only push (without route/seat) for same dedupeKey.
 	r1 := doJSON(t, srv, "POST", "/watch/v1/cards", phonePair.DeviceToken, map[string]any{
 		"dedupeKey":   "train:2026-12-30:G1234",
 		"category":    "train",
@@ -156,8 +162,8 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	r2 := doJSON(t, srv, "POST", "/watch/v1/cards", phonePair.DeviceToken, map[string]any{
 		"dedupeKey":   "train:2026-12-30:G1234",
 		"category":    "train",
-		"title":       "G1234 上海→杭州",
-		"primaryCode": "05车08F",
+		"title":       "G1234 列车",
+		"primaryCode": "检票口A3",
 		"detail":      "检票口A3",
 		"source":      "phone_auto",
 		"ttlSec":      7200,
@@ -166,7 +172,7 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 		t.Fatalf("phone dedupe update failed: %d %s", r2.Code, r2.Body.String())
 	}
 
-	// 4. Watch dashboard returns merged single flash card.
+	// 4. Watch dashboard returns merged single flash card preserving route and seat.
 	dashRec := doJSON(t, srv, "GET", "/watch/v1/dashboard", watchPair.DeviceToken, nil)
 	if dashRec.Code != 200 {
 		t.Fatalf("watch dashboard failed: %d %s", dashRec.Code, dashRec.Body.String())
@@ -174,6 +180,7 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	var dash struct {
 		FlashCards []struct {
 			ID          string `json:"id"`
+			Title       string `json:"title"`
 			PrimaryCode string `json:"primaryCode"`
 			Detail      string `json:"detail"`
 		} `json:"flashCards"`
@@ -181,7 +188,7 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	if err := json.Unmarshal(dashRec.Body.Bytes(), &dash); err != nil {
 		t.Fatal(err)
 	}
-	if len(dash.FlashCards) != 1 || dash.FlashCards[0].PrimaryCode != "05车08F" || dash.FlashCards[0].Detail != "12-30 14:20开 · 检票口A3" {
+	if len(dash.FlashCards) != 1 || dash.FlashCards[0].Title != "G1234 上海→杭州" || dash.FlashCards[0].PrimaryCode != "05车08F" || dash.FlashCards[0].Detail != "12-30 14:20开 · 检票口A3" {
 		t.Fatalf("unexpected dashboard flashCards: %+v", dash.FlashCards)
 	}
 

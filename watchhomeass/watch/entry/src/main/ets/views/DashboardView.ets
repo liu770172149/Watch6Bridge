@@ -627,55 +627,72 @@ export struct DashboardView {
       })
 
       if (this.confirmingFlash !== null) {
-        Column({ space: 8 }) {
-          Text('确认已完成并销毁？')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#F8FAFC')
-          Text(this.confirmingFlash.title)
-            .fontSize(11)
-            .fontColor('#94A3B8')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.confirmingFlash.primaryCode)
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#38BDF8')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-          Row({ space: 8 }) {
-            Button('取消')
-              .fontSize(12)
-              .fontColor('#E2E8F0')
-              .backgroundColor('#272C35')
-              .height(34)
-              .layoutWeight(1)
-              .enabled(!this.deletingFlash)
-              .onClick((): void => {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#CC000000')
+            .onClick((): void => {
+              if (!this.deletingFlash) {
                 this.confirmingFlash = null;
-              })
+              }
+            })
 
-            Button(this.deletingFlash ? '销毁中' : '销毁')
-              .fontSize(12)
+          Column({ space: 8 }) {
+            Text('确认已完成并销毁？')
+              .fontSize(13)
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .backgroundColor('#DC2626')
-              .height(34)
-              .layoutWeight(1)
-              .enabled(!this.deletingFlash)
-              .onClick((): void => {
-                this.confirmDeleteFlash();
-              })
+              .fontColor('#F8FAFC')
+            Text(this.confirmingFlash.title)
+              .fontSize(11)
+              .fontColor('#94A3B8')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.confirmingFlash.primaryCode)
+              .fontSize(18)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#38BDF8')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+            Row({ space: 8 }) {
+              Button('取消')
+                .fontSize(12)
+                .fontColor('#E2E8F0')
+                .backgroundColor('#272C35')
+                .height(34)
+                .layoutWeight(1)
+                .enabled(!this.deletingFlash)
+                .onClick((): void => {
+                  this.confirmingFlash = null;
+                })
+
+              Button(this.deletingFlash ? '销毁中' : '销毁')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .backgroundColor('#DC2626')
+                .height(34)
+                .layoutWeight(1)
+                .enabled(!this.deletingFlash)
+                .onClick((): void => {
+                  this.confirmDeleteFlash();
+                })
+            }
+            .width('100%')
           }
-          .width('100%')
+          .width('84%')
+          .padding(14)
+          .backgroundColor('#161C24')
+          .border({ width: 1, color: '#334155' })
+          .borderRadius(20)
+          .alignItems(HorizontalAlign.Center)
+          .onClick((): void => {
+            // Consume taps on the dialog card itself.
+          })
         }
-        .width('84%')
-        .padding(14)
-        .backgroundColor('#161C24')
-        .border({ width: 1, color: '#334155' })
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Center)
+        .width('100%')
+        .height('100%')
       }
     }
     .width('100%')

@@ -25,6 +25,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
+
 	"watchhomeass/gateway/internal/config"
 	"watchhomeass/gateway/internal/store"
 )
@@ -140,7 +143,7 @@ func (m *Mail163Syncer) SyncNow(ctx context.Context) (Mail163Status, error) {
 
 	now := time.Now()
 	m.setStatus(true, "", "", 0, now)
-	syncCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	syncCtx, cancel := context.WithTimeout(ctx, 16*time.Second)
 	defer cancel()
 
 	synced, errCode, err := m.runSync(syncCtx, now)
@@ -219,9 +222,18 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 
 	applied := 0
 	for _, u := range fresh {
+		metaSize, hdrFrom, hdrSubject, err := c.uidFetchMeta(u)
+		if err != nil {
+			// Abort loop on IMAP stream error rather than reusing a desynced connection.
+			break
+		}
+		if !is12306Message(hdrFrom, hdrSubject) || metaSize > maxMailBytes {
+			seen[u] = true
+			continue
+		}
 		raw, err := c.uidFetchBodyPeek(u)
 		if err != nil {
-			continue
+			break
 		}
 		seen[u] = true
 		from, subject, body, mailDate := parseRawEmail(raw, now)
@@ -389,6 +401,54 @@ func (c *imapClient) uidSearch12306(since time.Time) ([]uint64, error) {
 }
 
 var imapLiteralRE = regexp.MustCompile(`\{(\d+)\}$`)
+var imapSizeRE = regexp.MustCompile(`(?i)RFC822\.SIZE\s+(\d+)`)
+
+func (c *imapClient) uidFetchMeta(uid uint64) (size int, from, subject string, err error) {
+	c.seq++
+	tag := fmt.Sprintf("A%04d", c.seq)
+	if _, err = fmt.Fprintf(c.conn, "%s UID FETCH %d (RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])\r\n", tag, uid); err != nil {
+		return 0, "", "", err
+	}
+	var hdrPayload []byte
+	for {
+		line, rerr := c.readLine()
+		if rerr != nil {
+			return 0, "", "", rerr
+		}
+		if strings.HasPrefix(line, tag+" ") {
+			rest := strings.TrimPrefix(line, tag+" ")
+			if strings.HasPrefix(strings.ToUpper(rest), "OK") {
+				if len(hdrPayload) > 0 {
+					msg, perr := mail.ReadMessage(bytes.NewReader(append(hdrPayload, "\r\n"...)))
+					if perr == nil {
+						from = decodeHeaderValue(msg.Header.Get("From"))
+						subject = decodeHeaderValue(msg.Header.Get("Subject"))
+					}
+				}
+				return size, from, subject, nil
+			}
+			return 0, "", "", errors.New("imap meta fetch failed")
+		}
+		if m := imapSizeRE.FindStringSubmatch(line); len(m) == 2 {
+			if n, perr := strconv.Atoi(m[1]); perr == nil && n >= 0 {
+				size = n
+			}
+		}
+		if m := imapLiteralRE.FindStringSubmatch(line); len(m) == 2 {
+			litSize, perr := strconv.Atoi(m[1])
+			if perr != nil || litSize < 0 || litSize > 32*1024 {
+				return 0, "", "", errors.New("imap header literal out of bounds")
+			}
+			buf := make([]byte, litSize)
+			if _, rerr = io.ReadFull(c.r, buf); rerr != nil {
+				return 0, "", "", rerr
+			}
+			if hdrPayload == nil {
+				hdrPayload = buf
+			}
+		}
+	}
+}
 
 func (c *imapClient) uidFetchBodyPeek(uid uint64) ([]byte, error) {
 	c.seq++
@@ -430,8 +490,20 @@ func (c *imapClient) uidFetchBodyPeek(uid uint64) ([]byte, error) {
 var htmlTagRE = regexp.MustCompile(`<[^>]+>`)
 var multiSpaceRE = regexp.MustCompile(`[ \t\f\v]+`)
 
+func isGBCharset(charset string) bool {
+	c := strings.ToLower(strings.TrimSpace(charset))
+	return c == "gbk" || c == "gb2312" || c == "gb18030" || c == "gb_2312" || c == "gb_2312-80" || c == "cp936"
+}
+
 func decodeHeaderValue(v string) string {
-	dec := new(mime.WordDecoder)
+	dec := &mime.WordDecoder{
+		CharsetReader: func(charset string, input io.Reader) (io.Reader, error) {
+			if isGBCharset(charset) {
+				return transform.NewReader(input, simplifiedchinese.GB18030.NewDecoder()), nil
+			}
+			return input, nil
+		},
+	}
 	out, err := dec.DecodeHeader(v)
 	if err != nil {
 		return v
@@ -443,7 +515,7 @@ func parseRawEmail(raw []byte, fallback time.Time) (from, subject, body string, 
 	date = fallback
 	msg, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
-		return "", "", string(raw), date
+		return "", "", decodeCharsetBytes("", raw), date
 	}
 	from = decodeHeaderValue(msg.Header.Get("From"))
 	subject = decodeHeaderValue(msg.Header.Get("Subject"))
@@ -458,11 +530,11 @@ func parseRawEmail(raw []byte, fallback time.Time) (from, subject, body string, 
 
 func extractBody(contentType, transferEnc string, r io.Reader) string {
 	if contentType == "" {
-		return decodeTransfer(transferEnc, r)
+		return decodeTransfer(transferEnc, "", r)
 	}
 	mediaType, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
-		return decodeTransfer(transferEnc, r)
+		return decodeTransfer(transferEnc, "", r)
 	}
 	if strings.HasPrefix(strings.ToLower(mediaType), "multipart/") && params["boundary"] != "" {
 		mr := multipart.NewReader(r, params["boundary"])
@@ -490,28 +562,43 @@ func extractBody(contentType, transferEnc string, r io.Reader) string {
 		}
 		return html
 	}
-	text := decodeTransfer(transferEnc, r)
+	text := decodeTransfer(transferEnc, params["charset"], r)
 	if strings.Contains(strings.ToLower(mediaType), "html") {
 		return stripHTML(text)
 	}
 	return text
 }
 
-func decodeTransfer(enc string, r io.Reader) string {
+func decodeTransfer(enc, charset string, r io.Reader) string {
 	limited := io.LimitReader(r, maxMailBytes)
 	switch strings.ToLower(strings.TrimSpace(enc)) {
 	case "base64":
 		b, err := io.ReadAll(base64.NewDecoder(base64.StdEncoding, limited))
 		if err == nil {
-			return sanitizeUTF8(b)
+			return decodeCharsetBytes(charset, b)
 		}
 	case "quoted-printable":
 		b, err := io.ReadAll(quotedprintable.NewReader(limited))
 		if err == nil {
-			return sanitizeUTF8(b)
+			return decodeCharsetBytes(charset, b)
 		}
 	}
 	b, _ := io.ReadAll(limited)
+	return decodeCharsetBytes(charset, b)
+}
+
+func decodeCharsetBytes(charset string, b []byte) string {
+	if isGBCharset(charset) {
+		if decoded, err := io.ReadAll(transform.NewReader(bytes.NewReader(b), simplifiedchinese.GB18030.NewDecoder())); err == nil {
+			return sanitizeUTF8(decoded)
+		}
+	}
+	if utf8.Valid(b) {
+		return string(b)
+	}
+	if decoded, err := io.ReadAll(transform.NewReader(bytes.NewReader(b), simplifiedchinese.GB18030.NewDecoder())); err == nil && utf8.Valid(decoded) {
+		return string(decoded)
+	}
 	return sanitizeUTF8(b)
 }
 
@@ -545,15 +632,23 @@ type TrainMailAction struct {
 }
 
 var (
-	trainNoRE     = regexp.MustCompile(`\b([GDCZTKYL]\d{1,4})\b`)
-	trainNoCNRE   = regexp.MustCompile(`([GDCZTKYL]\d{1,4})次`)
-	fullDateRE    = regexp.MustCompile(`(20\d{2})[年\-/](\d{1,2})[月\-/](\d{1,2})日?`)
-	shortDateRE   = regexp.MustCompile(`(\d{1,2})月(\d{1,2})日`)
-	departTimeRE  = regexp.MustCompile(`(\d{1,2}):(\d{2})(?:开|发车)?`)
-	seatRE        = regexp.MustCompile(`(\d{1,2})车(?:厢)?\s*(\d{1,3}[A-Fa-f]?号?|无座|上铺|中铺|下铺)`)
-	stationPairRE = regexp.MustCompile(`([\p{Han}]{2,8}站)\s*(?:开往|至|—|->|→|-)\s*([\p{Han}]{2,8}站)`)
-	gateRE        = regexp.MustCompile(`检票口[:：\s]*([A-Za-z0-9\-]+)`)
+	trainNoRE       = regexp.MustCompile(`\b([GDCZTKYL]\d{1,4})\b`)
+	trainNoCNRE     = regexp.MustCompile(`([GDCZTKYL]\d{1,4})次`)
+	fullDateRE      = regexp.MustCompile(`(20\d{2})[年\-/](\d{1,2})[月\-/](\d{1,2})日?`)
+	shortDateRE     = regexp.MustCompile(`(\d{1,2})月(\d{1,2})日`)
+	departTimeRE    = regexp.MustCompile(`(\d{1,2}):(\d{2})(?:开|发车)?`)
+	seatRE          = regexp.MustCompile(`(\d{1,2})车(?:厢)?\s*(\d{1,3}[A-Fa-f]?号?|无座|上铺|中铺|下铺)`)
+	stationPairRE   = regexp.MustCompile(`([\p{Han}]{2,8}站)\s*(?:开往|至|—|->|→|-)\s*([\p{Han}]{2,8}站)`)
+	gateRE          = regexp.MustCompile(`检票口[:：\s]*([A-Za-z0-9\-]+)`)
+	refundConfirmRE = regexp.MustCompile(`(已退票|退票成功|办理退票手续成功|退票业务已办理|成功办理退票)`)
 )
+
+func isRefundMail(subject, body string) bool {
+	if strings.Contains(subject, "退票") && !strings.Contains(subject, "购票") && !strings.Contains(subject, "支付") {
+		return true
+	}
+	return refundConfirmRE.MatchString(body)
+}
 
 // Parse12306Mail extracts structured train flash card or refund action from 12306 mail text.
 func Parse12306Mail(subject, body string, mailDate, now time.Time) *TrainMailAction {
@@ -595,7 +690,7 @@ func Parse12306Mail(subject, body string, mailDate, now time.Time) *TrainMailAct
 	dateStr := fmt.Sprintf("%04d-%02d-%02d", year, month, day)
 	dedupeKey := fmt.Sprintf("train:%s:%s", dateStr, trainNo)
 
-	if strings.Contains(combined, "退票") {
+	if isRefundMail(subject, body) {
 		return &TrainMailAction{Refund: true, DedupeKey: dedupeKey}
 	}
 

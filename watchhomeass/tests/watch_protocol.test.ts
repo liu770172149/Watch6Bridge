@@ -203,6 +203,54 @@ function testParsersAndBuilders(): void {
   equal(dash.groups[0].items.length, 2, 'filtered items');
   equal(dash.groups[0].items[0].id, 'study_light', 'first item');
   equal(dash.groups[0].items[1].id, 'wol_pc', 'second item');
+  equal(dash.flashCards.length, 0, 'legacy dashboard without flashCards defaults to empty');
+
+  const dashWithFlash = parseDashboardResponse(JSON.stringify({
+    schemaVersion: 1,
+    gatewayId: 'gw-test-0001',
+    serverTime: '2026-12-23T02:00:00Z',
+    revision: 8,
+    staleAfterSec: 30,
+    groups: [],
+    flashCards: [
+      {
+        id: '00010203-0405-4607-8809-0a0b0c0d0e0f',
+        category: 'parcel',
+        title: '菜鸟驿站',
+        primaryCode: '12-3-4567',
+        detail: '快递取件码',
+        source: 'phone_auto',
+        expiresAt: 1800000000,
+        updatedAt: '2026-12-23T02:00:00Z'
+      },
+      {
+        id: '00010203-0405-4607-8809-0a0b0c0d0e10',
+        category: 'train',
+        title: 'G1234 上海虹桥→杭州东',
+        primaryCode: '05车08F',
+        detail: '12-30 14:20开 · 检票口A3',
+        source: 'mail_163',
+        expiresAt: 1800003600
+      },
+      {
+        id: 'bad-cat',
+        category: 'bank_otp',
+        title: '非法分类',
+        primaryCode: '123456'
+      },
+      {
+        id: 'missing-code',
+        category: 'note',
+        title: '缺少主码',
+        primaryCode: ''
+      }
+    ]
+  }));
+  equal(dashWithFlash.flashCards.length, 2, 'valid flashCards preserved and invalid filtered');
+  equal(dashWithFlash.flashCards[0].category, 'parcel', 'flashCard parcel category');
+  equal(dashWithFlash.flashCards[0].primaryCode, '12-3-4567', 'flashCard parcel primaryCode');
+  equal(dashWithFlash.flashCards[1].category, 'train', 'flashCard train category');
+  equal(dashWithFlash.flashCards[1].detail, '12-30 14:20开 · 检票口A3', 'flashCard train detail');
 
   const swBody = JSON.parse(buildActionRequestBody(dash.groups[0].items[0], 7)) as Record<string, unknown>;
   deepEqual(swBody, { revision: 7, expectedState: 'off', desiredState: 'on' }, 'switch body');

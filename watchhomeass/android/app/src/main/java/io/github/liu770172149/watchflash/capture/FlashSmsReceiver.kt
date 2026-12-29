@@ -24,6 +24,12 @@ class FlashSmsReceiver : BroadcastReceiver() {
             }
         }
         if (fullBody.isBlank()) return
-        FlashDispatcher.onIncomingMessage(context, "短信", null, fullBody)
+        val pending = goAsync()
+        val dispatched = FlashDispatcher.onIncomingMessage(context, "短信", null, fullBody) {
+            pending.finish()
+        }
+        if (!dispatched) {
+            pending.finish()
+        }
     }
 }

@@ -48,7 +48,7 @@ object FlashCardParser {
     private val timeRe = Regex("""(\d{1,2}):(\d{2})""")
     private val seatRe = Regex("""(\d{1,2})车(?:厢)?\s*(\d{1,3}[A-Fa-f]?号?|无座|上铺|中铺|下铺)""")
     private val gateRe = Regex("""检票口[:：\s]*([A-Za-z0-9\-]+)""")
-    private val stationRe = Regex("""([\u4e00-\u9fa5]{2,8}站?)\s*(?:开往|至|—|->|→|-)\s*([\u4e00-\u9fa5]{2,8}站?)""")
+    private val stationRe = Regex("""([\u4e00-\u9fa5]{2,8}站)\s*(?:开往|至|—|->|→|-)\s*([\u4e00-\u9fa5]{2,8}站)""")
 
     private val movieHintRe = Regex("""(电影票|影城|影院|取票码|淘票票|猫眼|影厅|排\d+座)""")
     private val movieCodeRe = Regex("""(?:取票码|兑换码|取票号)[:：\s为是]*([A-Za-z0-9\-]{4,16})""")
@@ -110,6 +110,15 @@ object FlashCardParser {
         } else if (shortD != null) {
             month = shortD.groupValues[1].toIntOrNull() ?: month
             day = shortD.groupValues[2].toIntOrNull() ?: day
+            val candidate = Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month - 1)
+                set(Calendar.DAY_OF_MONTH, day)
+            }
+            if (candidate.timeInMillis < nowMs - 2L * 86_400_000L) {
+                year += 1
+            }
         }
         val dateStr = String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day)
 
