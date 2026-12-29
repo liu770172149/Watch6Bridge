@@ -43,6 +43,13 @@ export class GatewayApiError extends Error implements ApiErrorInfo {
   }
 }
 
+interface DeleteReply {
+  schemaVersion?: number;
+  gatewayId?: string;
+  ok?: boolean;
+  code?: string;
+}
+
 interface RawHttpResult {
   status: number;
   body: string;
@@ -206,6 +213,7 @@ export class GatewayClient {
     const base: string = normalizeServerUrl(serverUrl);
     const payload: string = buildPairRequestBody(pairCode, deviceId, deviceName);
     const headers: Record<string, string> = {
+      'X-Watch-Role': 'watch',
       'Content-Type': 'application/json',
       'Accept': 'application/json'
     };
@@ -242,7 +250,8 @@ export class GatewayClient {
     return parseDashboardResponse(res.body);
   }
 
-  async deleteFlashCard(serverUrl: string, token: string, cardId: string): Promise<void> {
+  async deleteFlashCard(serverUrl: string, token: string, cardId: string, gatewayId: string,
+    version: string, valid: () => boolean): Promise<void> {
     if (!isUuidV4(cardId)) {
       throw new GatewayApiError(400, 'invalid_card_id', '', false, '闪卡标识无效');
     }
@@ -251,14 +260,16 @@ export class GatewayClient {
       'Authorization': `Bearer ${token}`,
       'Accept': 'application/json'
     };
-    // Write endpoint: strictly 0 automatic retries.
+    if (version.length > 0) { headers['X-Flash-Version'] = version; }
     const res: RawHttpResult = await this.sendOnce(
       `${base}/watch/v1/cards/${encodeURIComponent(cardId)}`,
-      http.RequestMethod.DELETE,
-      headers
+      http.RequestMethod.DELETE, headers, undefined, valid
     );
-    if (res.status !== 200 && res.status !== 404) {
-      throw this.toHttpError(res);
+    if (res.status !== 200 && res.status !== 404) { throw this.toHttpError(res); }
+    const reply: DeleteReply = JSON.parse(res.body) as DeleteReply;
+    if (reply === null || reply.schemaVersion !== 1 || reply.gatewayId !== gatewayId ||
+      (res.status === 200 ? reply.ok !== true : reply.code !== 'not_found')) {
+      throw new Error('闪卡删除结果未确认');
     }
   }
 

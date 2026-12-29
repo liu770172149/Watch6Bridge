@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -345,6 +347,10 @@ func (s *Store) CreateCodeWithRole(ctx context.Context, role string, grants Gran
 	return code, nil
 }
 func (s *Store) Pair(ctx context.Context, code, clientID, name string, ttl int, now time.Time) (Device, string, error) {
+	return s.PairForRole(ctx, code, clientID, name, ttl, now, "")
+}
+
+func (s *Store) PairForRole(ctx context.Context, code, clientID, name string, ttl int, now time.Time, expected string) (Device, string, error) {
 	var device Device
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -362,7 +368,7 @@ func (s *Store) Pair(ctx context.Context, code, clientID, name string, ttl int, 
 		return device, "", e
 	}
 	if !ValidRole(role) {
-		role = RoleWatch
+		return device, "", ErrPair
 	}
 	if expires <= now.Unix() || attempts >= 5 || consumed != 0 {
 		return device, "", ErrPair
@@ -377,6 +383,9 @@ func (s *Store) Pair(ctx context.Context, code, clientID, name string, ttl int, 
 		if e = tx.Commit(); e != nil {
 			return device, "", e
 		}
+		return device, "", ErrPair
+	}
+	if expected != "" && expected != role {
 		return device, "", ErrPair
 	}
 	token, e := randomToken()
@@ -644,6 +653,38 @@ func sanitizeFlashCard(c FlashCard, now time.Time) (FlashCard, error) {
 	c.DedupeKey = dedupe
 	return c, nil
 }
+var seatPattern = regexp.MustCompile(`[0-9]{1,2}车([0-9]{1,3}[A-Fa-f]?|无座|上铺|中铺|下铺)`)
+
+func TrainSeats(value string) []string {
+	var seats []string
+	for _, seat := range seatPattern.FindAllString(strings.ToUpper(value), -1) {
+		if !slices.Contains(seats, seat) {
+			seats = append(seats, seat)
+		}
+	}
+	return seats
+}
+
+func trainDetail(old, incoming string) string {
+	var info, gate string
+	var check bool
+	for _, part := range strings.Split(old+" · "+incoming, " · ") {
+		switch {
+		case strings.HasPrefix(part, "检票口"):
+			gate = part
+		case part == "退票待核对":
+			check = true
+		case part != "" && (info == "" || strings.Contains(part, ":")):
+			info = part
+		}
+	}
+	info = mergeFlashDetail(info, gate)
+	if check {
+		info = mergeFlashDetail(info, "退票待核对")
+	}
+	return info
+}
+
 func mergeFlashDetail(oldDetail, newDetail string) string {
 	if newDetail == "" {
 		return oldDetail
@@ -672,16 +713,25 @@ func scanFlashCard(row interface{ Scan(...any) error }) (FlashCard, error) {
 const flashCols = "id,dedupe_key,category,title,primary_code,detail,source,created_at,updated_at,expires_at"
 
 func (s *Store) UpsertFlashCard(ctx context.Context, card FlashCard, actor string, now time.Time) (FlashCard, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return FlashCard{}, err
+	}
+	defer tx.Rollback()
+	saved, err := upsertFlash(ctx, tx, card, actor, now)
+	if err != nil {
+		return FlashCard{}, err
+	}
+	return saved, tx.Commit()
+}
+
+func upsertFlash(ctx context.Context, tx *sql.Tx, card FlashCard, actor string, now time.Time) (FlashCard, error) {
 	c, err := sanitizeFlashCard(card, now)
 	if err != nil {
 		return FlashCard{}, err
 	}
 	t := now.Unix()
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return FlashCard{}, e
-	}
-	defer tx.Rollback()
+	var e error
 	if _, e = tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE expires_at<=?", t); e != nil {
 		return FlashCard{}, e
 	}
@@ -699,9 +749,13 @@ func (s *Store) UpsertFlashCard(ctx context.Context, card FlashCard, actor strin
 				if strings.Contains(existing.Title, "→") && !strings.Contains(title, "→") {
 					title = existing.Title
 				}
-				if strings.Contains(existing.PrimaryCode, "车") && !strings.Contains(primaryCode, "车") {
-					mergedDetail = mergeFlashDetail(mergedDetail, primaryCode)
-					primaryCode = existing.PrimaryCode
+				mergedDetail = trainDetail(existing.Detail, c.Detail)
+				seats := TrainSeats(existing.PrimaryCode + "、" + c.PrimaryCode)
+				if len(seats) > 0 {
+					primaryCode = strings.Join(seats, "、")
+					if utf8.RuneCountInString(primaryCode) > 64 {
+						return FlashCard{}, ErrInvalidCard
+					}
 				}
 			}
 			if primaryCode == "" {
@@ -714,9 +768,6 @@ func (s *Store) UpsertFlashCard(ctx context.Context, card FlashCard, actor strin
 				return FlashCard{}, e
 			}
 			if e = audit(ctx, tx, actor, "flash_upsert", c.Category, "updated"); e != nil {
-				return FlashCard{}, e
-			}
-			if e = tx.Commit(); e != nil {
 				return FlashCard{}, e
 			}
 			existing.Category = c.Category
@@ -748,9 +799,6 @@ func (s *Store) UpsertFlashCard(ctx context.Context, card FlashCard, actor strin
 	if e = audit(ctx, tx, actor, "flash_upsert", c.Category, "created"); e != nil {
 		return FlashCard{}, e
 	}
-	if e = tx.Commit(); e != nil {
-		return FlashCard{}, e
-	}
 	return c, nil
 }
 func (s *Store) ListActiveFlashCards(ctx context.Context, now time.Time) ([]FlashCard, error) {
@@ -769,12 +817,30 @@ func (s *Store) ListActiveFlashCards(ctx context.Context, now time.Time) ([]Flas
 	}
 	return out, rows.Err()
 }
+func (c FlashCard) Version() string {
+	b, _ := json.Marshal(c)
+	return hash(string(b))
+}
+
 func (s *Store) DeleteFlashCard(ctx context.Context, id, actor string) error {
+	return s.DeleteCardVersion(ctx, id, actor, "")
+}
+
+func (s *Store) DeleteCardVersion(ctx context.Context, id, actor, version string) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback()
+	if version != "" {
+		c, err := scanFlashCard(tx.QueryRowContext(ctx, "SELECT "+flashCols+" FROM flash_cards WHERE id=?", id))
+		if err != nil {
+			return err
+		}
+		if c.Version() != version {
+			return ErrConflict
+		}
+	}
 	r, e := tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE id=?", id)
 	if e != nil {
 		return e
@@ -791,6 +857,60 @@ func (s *Store) DeleteFlashCard(ctx context.Context, id, actor string) error {
 	}
 	return tx.Commit()
 }
+// ApplyMail commits the mailbox cursor with the corresponding card mutation.
+func (s *Store) ApplyMail(ctx context.Context, key, cursor string, card *FlashCard, refundKey, refundSeats string, now time.Time) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	changed := false
+	if card != nil {
+		if _, err = upsertFlash(ctx, tx, *card, "mail_163", now); err != nil {
+			return false, err
+		}
+		changed = true
+	} else if refundKey != "" {
+		changed, err = refundTrain(ctx, tx, refundKey, refundSeats, now.Unix())
+		if err != nil {
+			return false, err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, cursor); err != nil {
+		return false, err
+	}
+	return changed, tx.Commit()
+}
+
+func refundTrain(ctx context.Context, tx *sql.Tx, key, refund string, now int64) (bool, error) {
+	c, err := scanFlashCard(tx.QueryRowContext(ctx, "SELECT "+flashCols+" FROM flash_cards WHERE category='train' AND dedupe_key=? AND expires_at>?", key, now))
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	seats, removed := TrainSeats(c.PrimaryCode), TrainSeats(refund)
+	var keep []string
+	for _, seat := range seats {
+		if !slices.Contains(removed, seat) {
+			keep = append(keep, seat)
+		}
+	}
+	switch {
+	case len(removed) == 0 && len(seats) > 1, len(removed) > 0 && len(keep) == len(seats):
+		_, err = tx.ExecContext(ctx, "UPDATE flash_cards SET detail=?,updated_at=? WHERE id=?", trainDetail(c.Detail, "退票待核对"), now, c.ID)
+	case len(keep) == 0 || len(removed) == 0:
+		_, err = tx.ExecContext(ctx, "DELETE FROM flash_cards WHERE id=?", c.ID)
+	default:
+		_, err = tx.ExecContext(ctx, "UPDATE flash_cards SET primary_code=?,updated_at=? WHERE id=?", strings.Join(keep, "、"), now, c.ID)
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, audit(ctx, tx, "mail_163", "flash_refund", c.ID, "ok")
+}
+
 func (s *Store) DeleteFlashCardByDedupe(ctx context.Context, dedupeKey, actor string) (int64, error) {
 	if strings.TrimSpace(dedupeKey) == "" {
 		return 0, nil

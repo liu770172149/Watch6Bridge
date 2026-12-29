@@ -124,6 +124,8 @@ function testParsersAndBuilders(): void {
   }));
   equal(pair.deviceId, 'dev-server-001', 'pair deviceId');
   equal(pair.revision, 3, 'pair rev');
+  rejects(() => parsePairResponse(JSON.stringify({ ...pair, role: 'phone' })), 'wrong role');
+  equal(parsePairResponse(JSON.stringify({ ...pair, role: 'watch' })).revision, 3, 'watch role');
 
   const pairBody = JSON.parse(buildPairRequestBody('123456', '00010203-0405-4607-8809-0a0b0c0d0e0f', 'WATCH 6')) as Record<string, string>;
   equal(pairBody['pairCode'], '123456', 'pairCode');

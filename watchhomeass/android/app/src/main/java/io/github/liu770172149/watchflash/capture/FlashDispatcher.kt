@@ -19,11 +19,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import io.github.liu770172149.watchflash.net.GatewayApiException
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+
 
 data class CaptureLogItem(
     val time: String,
@@ -37,7 +49,6 @@ data class CaptureLogItem(
  */
 object FlashDispatcher {
     private const val CHANNEL_ID = "watch_flash_mirror"
-    private const val DEDUPE_WINDOW_MS = 60_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _logs = MutableStateFlow<List<CaptureLogItem>>(emptyList())
@@ -46,81 +57,60 @@ object FlashDispatcher {
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected: StateFlow<Boolean> = _listenerConnected
 
-    private val recentDispatches = ConcurrentHashMap<String, Long>()
+    private val sent = SentWindow()
 
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
     }
 
-    private fun record(channel: String, outcome: String) {
+    internal fun record(channel: String, outcome: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.ROOT).format(Date())
         _logs.update { prev -> (listOf(CaptureLogItem(ts, channel, outcome)) + prev).take(20) }
     }
 
-    private fun isDuplicateRecent(card: ParsedFlashCard, nowMs: Long): Boolean {
-        val key = "${card.dedupeKey}|${card.primaryCode}|${card.detail}"
-        // Prune stale entries occasionally to keep cache tiny.
-        if (recentDispatches.size > 64) {
-            recentDispatches.entries.removeIf { nowMs - it.value > DEDUPE_WINDOW_MS }
-        }
-        val prev = recentDispatches[key]
-        if (prev != null && nowMs - prev < DEDUPE_WINDOW_MS) {
-            return true
-        }
-        recentDispatches[key] = nowMs
-        return false
-    }
-
-    /** Returns true when async network dispatch was launched and will invoke onComplete. */
+    // The SMS broadcast waits only for local work registration, never for HTTP.
     fun onIncomingMessage(
-        context: Context,
-        channel: String,
-        title: String?,
-        body: String?,
-        onComplete: (() -> Unit)? = null
-    ): Boolean {
-        if (SensitiveFilter.isBlocked(title, body)) {
-            record(channel, "已拦截敏感/验证码消息")
-            return false
-        }
-        val parsed = FlashCardParser.parseAuto(title, body) ?: return false
-        if (isDuplicateRecent(parsed, System.currentTimeMillis())) {
-            record(channel, "60秒内重复[${parsed.category}]已跳过")
-            return false
-        }
-        return dispatchCard(context.applicationContext, channel, parsed, onComplete)
-    }
-
-    fun dispatchCard(
-        context: Context,
-        channel: String,
-        card: ParsedFlashCard,
-        onComplete: (() -> Unit)? = null
-    ): Boolean {
-        val appCtx = context.applicationContext
-        val prefs = AppPrefs(appCtx)
-        val cred = prefs.loadCredential()
-        if (cred == null) {
-            record(channel, "未配对网关，跳过上传")
-            return false
-        }
+        context: Context, pkg: String, title: String?, body: String?, onComplete: (() -> Unit)? = null
+    ) {
+        val app = context.applicationContext
         scope.launch {
+            val channel = if (pkg == "sms") "短信" else "通知"
             try {
-                withTimeout(9_000L) {
-                    GatewayApi.upsertCard(cred.serverUrl, cred.deviceToken, card)
+                val prefs = AppPrefs(app)
+                if (!prefs.permits(pkg)) return@launch
+                if (SensitiveFilter.isBlocked(title, body)) {
+                    record(channel, "已拦截敏感消息")
+                    return@launch
                 }
-                record(channel, "已推送[${card.category}]")
-                if (prefs.watchMirrorNotifyEnabled) {
-                    postWatchMirrorNotification(appCtx, card)
-                }
-            } catch (e: Exception) {
-                record(channel, "推送失败(${e.javaClass.simpleName})")
+                val card = FlashCardParser.parseAuto(title, body) ?: return@launch
+                val cred = prefs.loadCredential() ?: return@launch
+                if (cred.expiresAt > 0 && cred.expiresAt <= System.currentTimeMillis() / 1000) return@launch
+                val identity = listOf(cred.deviceId, card.dedupeKey, card.primaryCode, card.detail).joinToString("|")
+                val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+                    .joinToString("") { "%02x".format(it) }
+                if (sent.contains(key)) return@launch
+                val payload = JSONObject().put("pkg", pkg).put("category", card.category)
+                    .put("title", card.title).put("primary", card.primaryCode).put("detail", card.detail)
+                    .put("dedupe", card.dedupeKey).put("until", System.currentTimeMillis() / 1000 + card.ttlSec)
+                val (iv, cipher) = prefs.encryptToken(payload.toString(), "flash:" + cred.deviceId)
+                val input = Data.Builder().putString("device", cred.deviceId).putString("key", key)
+                    .putString("iv", iv).putString("cipher", cipher).build()
+                val work = OneTimeWorkRequest.Builder(FlashUploadWorker::class.java)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                    .setInputData(input).build()
+                WorkManager.getInstance(app).enqueueUniqueWork("flash-$key", ExistingWorkPolicy.KEEP, work)
+                    .result.get(4, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                record(channel, "后台任务登记未确认")
             } finally {
                 onComplete?.invoke()
             }
         }
-        return true
     }
+
+    internal fun alreadySent(key: String) = sent.contains(key)
+    internal fun markSent(key: String) = sent.success(key)
 
     fun postWatchMirrorNotification(context: Context, card: ParsedFlashCard) {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -147,13 +137,71 @@ object FlashDispatcher {
                 append(card.detail)
             }
         }
+        val details = AppPrefs(context).showDetails
         val notif = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("$catLabel · ${card.title}")
-            .setContentText(content)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentTitle(if (details) "$catLabel · ${card.title}" else "腕上闪卡")
+            .setContentText(if (details) content else "收到新闪卡，请打开应用查看")
             .setAutoCancel(true)
             .build()
         val id = (card.dedupeKey.ifEmpty { card.primaryCode }).hashCode()
         nm.notify(id, notif)
     }
 }
+
+internal class SentWindow(private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() }) {
+    private val recent = LinkedHashMap<String, Long>()
+
+    @Synchronized fun contains(key: String): Boolean {
+        val time = recent[key] ?: return false
+        return clock() - time < 60_000L
+    }
+
+    @Synchronized fun success(key: String) {
+        if (recent.size >= 128) recent.remove(recent.keys.first())
+        recent[key] = clock()
+    }
+}
+
+class FlashUploadWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+    override fun doWork(): Result {
+        val prefs = AppPrefs(applicationContext)
+        val cred = prefs.loadCredential() ?: return Result.failure()
+        if (cred.deviceId != inputData.getString("device")) return Result.failure()
+        val key = inputData.getString("key") ?: return Result.failure()
+        if (FlashDispatcher.alreadySent(key)) return Result.success()
+        val now = System.currentTimeMillis() / 1000
+        if (cred.expiresAt > 0 && cred.expiresAt <= now) return Result.failure()
+        val text = prefs.decryptToken(inputData.getString("iv") ?: return Result.failure(),
+            inputData.getString("cipher") ?: return Result.failure(), "flash:" + cred.deviceId)
+            ?: return Result.failure()
+        val payload = JSONObject(text)
+        if (!prefs.permits(payload.getString("pkg"))) return Result.failure()
+        val ttl = payload.getLong("until") - now
+        if (ttl < 60) return Result.failure()
+        val card = ParsedFlashCard(payload.getString("category"), payload.getString("title"),
+            payload.getString("primary"), payload.getString("detail"), payload.getString("dedupe"), ttl)
+        try {
+            GatewayApi.upsertCard(cred.serverUrl, cred.deviceToken, card)
+        } catch (e: Exception) {
+            if (GatewayApi.revoked(e, cred.gatewayId)) {
+                prefs.clearCredential(cred.deviceId)
+                FlashDispatcher.record("后台", "授权失效，请重新配对")
+                return Result.failure()
+            }
+            val retry = shouldRetry(e, runAttemptCount)
+            FlashDispatcher.record("后台", if (retry) "网络异常，等待重试" else "闪卡上传未确认")
+            return if (retry) Result.retry() else Result.failure()
+        }
+        FlashDispatcher.markSent(key)
+        FlashDispatcher.record("后台", "已推送[${card.category}]")
+        if (prefs.watchMirrorNotifyEnabled && prefs.loadCredential()?.deviceId == cred.deviceId) {
+            runCatching { FlashDispatcher.postWatchMirrorNotification(applicationContext, card) }
+        }
+        return Result.success()
+    }
+}
+
+internal fun shouldRetry(e: Exception, attempts: Int): Boolean =
+    attempts < 2 && (e is java.io.IOException || (e is GatewayApiException && (e.status == 429 || e.status >= 500)))

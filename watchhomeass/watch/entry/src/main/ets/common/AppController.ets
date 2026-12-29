@@ -104,6 +104,8 @@ export class AppController {
   private cards: CardGroup[] = [];
   private flashCards: FlashCard[] = [];
   private flashDeleting: boolean = false;
+  private flashEpoch: number = 0;
+  private flashTimer: number = -1;
   private initialized: boolean = false;
   private inForeground: boolean = true;
 
@@ -225,6 +227,8 @@ export class AppController {
   }
 
   private cancelTimersAndHttp(): void {
+    this.flashEpoch += 1;
+    this.stopFlashTimer();
     this.client.cancelAll();
     if (this.staleTimer >= 0) {
       clearTimeout(this.staleTimer);
@@ -307,19 +311,20 @@ export class AppController {
     if (!this.isDashboardActive()) {
       return;
     }
-    if (this.actionWorking || this.credentialWorking) {
+    if (this.flashDeleting || this.actionWorking || this.credentialWorking) {
       this.resumeRequested = true;
       return;
     }
     this.resumeRequested = false;
     await this.recoverPendingIfAny();
-    if (this.isDashboardActive() && !this.actionWorking) {
+    if (this.isDashboardActive() && !this.flashDeleting && !this.actionWorking) {
       await this.refreshDashboard(false);
     }
   }
 
   onForeground(): void {
     this.inForeground = true;
+    this.pruneFlashCards();
     if (this.initialized) {
       this.startNetMonitor();
     }
@@ -354,6 +359,7 @@ export class AppController {
       return;
     }
     AppStorage.setOrCreate('stage', 'dashboard');
+    this.pruneFlashCards();
     this.resumeDashboard().catch((): void => {});
   }
 
@@ -479,14 +485,14 @@ export class AppController {
 
   async refreshDashboard(showFeedback: boolean): Promise<boolean> {
     const c: StoredCredential | null = this.cred;
-    if (c === null || !this.isDashboardActive() || this.actionWorking || this.credentialWorking ||
+    if (c === null || !this.isDashboardActive() || this.flashDeleting || this.actionWorking || this.credentialWorking ||
       AppStorage.get<boolean>('refreshing') === true) {
       return false;
     }
     const hadPending: boolean = AppStorage.get<boolean>('pendingUnresolved') === true;
     if (showFeedback) {
       await this.recoverPendingIfAny();
-      if (!this.isDashboardActive() || this.actionWorking || AppStorage.get<boolean>('refreshing') === true) {
+      if (!this.isDashboardActive() || this.flashDeleting || this.actionWorking || AppStorage.get<boolean>('refreshing') === true) {
         return false;
       }
     }
@@ -517,7 +523,7 @@ export class AppController {
       this.cards = data.groups;
       this.flashCards = data.flashCards !== undefined ? data.flashCards : [];
       AppStorage.setOrCreate('groups', data.groups);
-      AppStorage.setOrCreate('flashCards', this.flashCards);
+      this.pruneFlashCards();
       AppStorage.setOrCreate('revision', data.revision);
       AppStorage.setOrCreate('lastSyncText', formatLocalTime(nowMs));
       AppStorage.setOrCreate('lastLatencyMs', nowMs - startMs);
@@ -542,45 +548,69 @@ export class AppController {
     }
   }
 
-  async deleteFlashCard(cardId: string): Promise<boolean> {
-    if (this.flashDeleting || !this.inForeground || this.credentialBlocked) {
-      return false;
+  private stopFlashTimer(): void {
+    if (this.flashTimer >= 0) {
+      clearTimeout(this.flashTimer);
+      this.flashTimer = -1;
     }
+  }
+
+  private pruneFlashCards(): void {
+    this.stopFlashTimer();
+    const now: number = Date.now();
+    let next: number = Number.MAX_SAFE_INTEGER;
+    this.flashCards = this.flashCards.filter((card: FlashCard): boolean => {
+      const expiry: number = card.expiresAt * 1000;
+      if (expiry <= now) { return false; }
+      next = Math.min(next, expiry);
+      return true;
+    });
+    AppStorage.setOrCreate('flashCards', this.flashCards);
+    if (this.inForeground && this.flashCards.length > 0) {
+      this.flashTimer = setTimeout((): void => {
+        this.flashTimer = -1;
+        this.pruneFlashCards();
+      }, Math.min(next - now, 2147483647));
+    }
+  }
+
+  async deleteFlashCard(cardId: string, expectedVersion: string = ''): Promise<boolean> {
     const c: StoredCredential | null = this.cred;
-    if (c === null) {
+    if (c === null || this.flashDeleting || this.actionWorking || this.credentialWorking ||
+      !this.isDashboardActive() || AppStorage.get<boolean>('refreshing') === true) { return false; }
+    const card = this.flashCards.find((item: FlashCard): boolean => item.id === cardId);
+    if (card === undefined || (card.version ?? '') !== expectedVersion || card.expiresAt * 1000 <= Date.now()) {
+      this.showBanner('闪卡已变化，请刷新后重新确认', 'warn', 3000);
       return false;
     }
     this.flashDeleting = true;
-    const token: number = this.guard.current();
+    const epoch: number = ++this.flashEpoch;
+    const current = (): boolean => this.flashEpoch === epoch && this.isDashboardActive() && this.cred === c;
     try {
       await this.netMonitor.ensureRoute();
-      if (!this.inForeground || !this.guard.isCurrent(token) || this.cred !== c) {
-        return false;
-      }
-      await this.client.deleteFlashCard(c.serverUrl, c.deviceToken, cardId);
-      if (!this.guard.isCurrent(token) || this.cred !== c) {
-        return false;
-      }
-      const next: FlashCard[] = [];
-      for (let i: number = 0; i < this.flashCards.length; i++) {
-        if (this.flashCards[i].id !== cardId) {
-          next.push(this.flashCards[i]);
-        }
-      }
-      this.flashCards = next;
-      AppStorage.setOrCreate('flashCards', next);
+      if (!current()) { return false; }
+      await this.client.deleteFlashCard(c.serverUrl, c.deviceToken, cardId, c.gatewayId, expectedVersion,
+        (): boolean => current() && card.expiresAt * 1000 > Date.now());
+      if (!current()) { return false; }
+      this.flashCards = this.flashCards.filter((item: FlashCard): boolean => item.id !== cardId);
+      this.pruneFlashCards();
       Haptics.tapConfirm();
       this.showBanner('闪卡已完成并销毁', 'success', 2200);
       return true;
     } catch (error) {
-      if (!this.guard.isCurrent(token)) {
-        return false;
-      }
+      if (!current()) { return false; }
       const apiErr: ApiErrorInfo = toApiError(error as Object);
-      await this.handleCommonError(apiErr, 'action');
+      if (shouldClearCredentialOnError(apiErr, c)) {
+        await this.handleCommonError(apiErr, 'action');
+      } else {
+        this.showBanner('销毁未确认，请刷新核对', 'warn', 4000);
+      }
       return false;
     } finally {
       this.flashDeleting = false;
+      if (this.resumeRequested && this.isDashboardActive()) {
+        this.resumeDashboard().catch((): void => {});
+      }
     }
   }
 
@@ -600,7 +630,7 @@ export class AppController {
   }
 
   private canAct(): boolean {
-    return this.isDashboardActive() && !this.actionWorking && !this.credentialWorking &&
+    return this.isDashboardActive() && !this.flashDeleting && !this.actionWorking && !this.credentialWorking &&
       AppStorage.get<boolean>('refreshing') !== true &&
       AppStorage.get<boolean>('pendingUnresolved') !== true;
   }
@@ -840,7 +870,7 @@ export class AppController {
   private async recoverPendingIfAny(): Promise<void> {
     const c: StoredCredential | null = this.cred;
     const ctx = CtxHolder.ctx;
-    if (c === null || !this.isDashboardActive() || this.actionWorking || this.credentialWorking) {
+    if (c === null || !this.isDashboardActive() || this.flashDeleting || this.actionWorking || this.credentialWorking) {
       return;
     }
     this.actionWorking = true;
@@ -890,7 +920,7 @@ export class AppController {
 
   async acknowledgeUnresolvedOperation(): Promise<boolean> {
     const c: StoredCredential | null = this.cred;
-    if (c === null || !this.isDashboardActive() || this.actionWorking || this.credentialWorking ||
+    if (c === null || !this.isDashboardActive() || this.flashDeleting || this.actionWorking || this.credentialWorking ||
       this.credentialClearing || AppStorage.get<boolean>('refreshing') === true ||
       AppStorage.get<boolean>('pendingUnresolved') !== true) {
       return false;
@@ -1025,7 +1055,7 @@ export class AppController {
   }
 
   async unpair(): Promise<UnpairOutcome> {
-    if (this.actionWorking || this.credentialWorking || this.credentialClearing) {
+    if (this.flashDeleting || this.actionWorking || this.credentialWorking || this.credentialClearing) {
       return { ok: false, message: '正在结束前一次请求，请稍后重试', remoteUnreachable: false };
     }
     this.credentialWorking = true;
@@ -1055,7 +1085,7 @@ export class AppController {
   }
 
   async forceClearLocalCredential(): Promise<boolean> {
-    if (this.actionWorking || this.credentialWorking || this.credentialClearing) {
+    if (this.flashDeleting || this.actionWorking || this.credentialWorking || this.credentialClearing) {
       return false;
     }
     this.credentialWorking = true;

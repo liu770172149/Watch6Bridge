@@ -16,7 +16,8 @@ data class PhoneCredential(
     val serverUrl: String,
     val gatewayId: String,
     val deviceId: String,
-    val deviceToken: String
+    val deviceToken: String,
+    val expiresAt: Long = 0
 )
 
 /**
@@ -30,16 +31,32 @@ class AppPrefs(context: Context) {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     }
 
+    fun permits(pkg: String) = io.github.liu770172149.watchflash.parser.FlashCardParser.permits(
+        pkg, notifyCaptureEnabled, smsCaptureEnabled, wechatEnabled, alipayEnabled
+    )
+
+    var wechatEnabled: Boolean
+        get() = prefs.getBoolean("wechat", false)
+        set(value) { prefs.edit().putBoolean("wechat", value).apply() }
+
+    var alipayEnabled: Boolean
+        get() = prefs.getBoolean("alipay", false)
+        set(value) { prefs.edit().putBoolean("alipay", value).apply() }
+
+    var showDetails: Boolean
+        get() = prefs.getBoolean("show_details", false)
+        set(value) { prefs.edit().putBoolean("show_details", value).apply() }
+
     var notifyCaptureEnabled: Boolean
-        get() = prefs.getBoolean("notify_capture_enabled", true)
+        get() = prefs.getBoolean("notify_capture_enabled", false)
         set(value) { prefs.edit().putBoolean("notify_capture_enabled", value).apply() }
 
     var smsCaptureEnabled: Boolean
-        get() = prefs.getBoolean("sms_capture_enabled", true)
+        get() = prefs.getBoolean("sms_capture_enabled", false)
         set(value) { prefs.edit().putBoolean("sms_capture_enabled", value).apply() }
 
     var watchMirrorNotifyEnabled: Boolean
-        get() = prefs.getBoolean("watch_mirror_notify_enabled", true)
+        get() = prefs.getBoolean("watch_mirror_notify_enabled", false)
         set(value) { prefs.edit().putBoolean("watch_mirror_notify_enabled", value).apply() }
 
     var lastServerUrl: String
@@ -54,33 +71,38 @@ class AppPrefs(context: Context) {
         return created
     }
 
-    fun saveCredential(cred: PhoneCredential) {
+    fun saveCredential(cred: PhoneCredential) = synchronized(AppPrefs::class.java) {
         val (ivB64, ctB64) = encryptToken(cred.deviceToken)
         prefs.edit()
             .putString("cred_server_url", cred.serverUrl)
             .putString("cred_gateway_id", cred.gatewayId)
             .putString("cred_device_id", cred.deviceId)
+            .putLong("cred_expiry", cred.expiresAt)
             .putString("cred_token_iv", ivB64)
             .putString("cred_token_ct", ctB64)
             .putString("last_server_url", cred.serverUrl)
             .apply()
     }
 
-    fun loadCredential(): PhoneCredential? {
+    fun loadCredential(): PhoneCredential? = synchronized(AppPrefs::class.java) {
         val url = prefs.getString("cred_server_url", null) ?: return null
         val gw = prefs.getString("cred_gateway_id", null) ?: return null
         val dev = prefs.getString("cred_device_id", null) ?: return null
         val iv = prefs.getString("cred_token_iv", null) ?: return null
         val ct = prefs.getString("cred_token_ct", null) ?: return null
         val token = decryptToken(iv, ct) ?: return null
-        return PhoneCredential(url, gw, dev, token)
+        PhoneCredential(url, gw, dev, token, prefs.getLong("cred_expiry", 0))
     }
 
-    fun clearCredential() {
+    fun wasCleared(deviceId: String): Boolean = prefs.getString("cred_device_id", null) != deviceId
+
+    fun clearCredential(deviceId: String) = synchronized(AppPrefs::class.java) {
+        if (prefs.getString("cred_device_id", null) != deviceId) return@synchronized
         prefs.edit()
             .remove("cred_server_url")
             .remove("cred_gateway_id")
             .remove("cred_device_id")
+            .remove("cred_expiry")
             .remove("cred_token_iv")
             .remove("cred_token_ct")
             .apply()
@@ -103,21 +125,23 @@ class AppPrefs(context: Context) {
         return gen.generateKey()
     }
 
-    private fun encryptToken(token: String): Pair<String, String> {
+    internal fun encryptToken(token: String, purpose: String = ""): Pair<String, String> {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        if (purpose.isNotEmpty()) cipher.updateAAD(purpose.toByteArray())
         val ct = cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8))
         val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
         val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
         return ivB64 to ctB64
     }
 
-    private fun decryptToken(ivB64: String, ctB64: String): String? {
+    internal fun decryptToken(ivB64: String, ctB64: String, purpose: String = ""): String? {
         return try {
             val iv = Base64.decode(ivB64, Base64.NO_WRAP)
             val ct = Base64.decode(ctB64, Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            if (purpose.isNotEmpty()) cipher.updateAAD(purpose.toByteArray())
             String(cipher.doFinal(ct), StandardCharsets.UTF_8)
         } catch (_: Exception) {
             null

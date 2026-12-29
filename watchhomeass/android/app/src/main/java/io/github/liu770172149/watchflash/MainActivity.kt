@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -47,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
@@ -113,30 +115,60 @@ private fun MainScreen(
     var serverUrl by remember { mutableStateOf(prefs.lastServerUrl) }
     var pairCode by remember { mutableStateOf("") }
     var statusText by remember { mutableStateOf("") }
+    var confirmForget by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var cards by remember { mutableStateOf<List<RemoteFlashCard>>(emptyList()) }
 
     var notifyOn by remember { mutableStateOf(prefs.notifyCaptureEnabled) }
     var smsOn by remember { mutableStateOf(prefs.smsCaptureEnabled) }
+    var wechat by remember { mutableStateOf(prefs.wechatEnabled) }
+    var alipay by remember { mutableStateOf(prefs.alipayEnabled) }
+    var details by remember { mutableStateOf(prefs.showDetails) }
     var mirrorOn by remember { mutableStateOf(prefs.watchMirrorNotifyEnabled) }
+
+    fun invalidate(c: PhoneCredential) {
+        if (cred?.deviceId != c.deviceId) return
+        prefs.clearCredential(c.deviceId)
+        cred = null
+        cards = emptyList()
+        statusText = "设备授权已失效，请重新配对"
+    }
 
     fun refreshCards() {
         val c = cred ?: return
         scope.launch {
             busy = true
             try {
-                cards = withContext(Dispatchers.IO) { GatewayApi.listCards(c.serverUrl, c.deviceToken) }
+                val result = withContext(Dispatchers.IO) { GatewayApi.listCards(c.serverUrl, c.deviceToken) }
+                if (cred?.deviceId != c.deviceId) return@launch
+                cards = result
                 statusText = "已同步 ${cards.size} 张活跃闪卡"
             } catch (e: Exception) {
-                statusText = e.message ?: "刷新失败"
+                if (GatewayApi.revoked(e, c.gatewayId)) invalidate(c) else statusText = e.message ?: "刷新失败"
             } finally {
                 busy = false
             }
         }
     }
 
+    LaunchedEffect(logs) {
+        val active = cred ?: return@LaunchedEffect
+        if (prefs.wasCleared(active.deviceId)) invalidate(active)
+    }
+
     LaunchedEffect(cred) {
-        if (cred != null) refreshCards()
+        confirmForget = false
+        val c = cred ?: return@LaunchedEffect
+        val remaining = c.expiresAt * 1000 - System.currentTimeMillis()
+        if (c.expiresAt > 0 && remaining <= 0) {
+            invalidate(c)
+            return@LaunchedEffect
+        }
+        refreshCards()
+        if (c.expiresAt > 0) {
+            delay(remaining)
+            invalidate(c)
+        }
     }
 
     Column(
@@ -148,7 +180,7 @@ private fun MainScreen(
     ) {
         Text("腕上闪卡 · 手机伴侣", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "自动提取快递取件码、12306 行程/检票口、影票与候诊提醒并推送到飞牛网关；硬编码拦截所有验证码/银行/支付短信，零原文上传。",
+            "自动提取快递取件码、12306 行程/检票口、影票与候诊提醒并推送到飞牛网关；仅上传提取字段，关键词过滤可能误判。请按需授权，配对设备共享闪卡。",
             style = MaterialTheme.typography.bodySmall
         )
 
@@ -186,7 +218,7 @@ private fun MainScreen(
                                     val res = withContext(Dispatchers.IO) {
                                         GatewayApi.pair(normalized, pairCode, prefs.getOrCreateClientId(), Build.MODEL ?: "Android")
                                     }
-                                    val saved = PhoneCredential(normalized, res.gatewayId, res.deviceId, res.deviceToken)
+                                    val saved = PhoneCredential(normalized, res.gatewayId, res.deviceId, res.deviceToken, res.expiresAt)
                                     prefs.saveCredential(saved)
                                     cred = saved
                                     pairCode = ""
@@ -211,18 +243,37 @@ private fun MainScreen(
                                     busy = true
                                     try {
                                         withContext(Dispatchers.IO) {
-                                            runCatching { GatewayApi.unpair(current.serverUrl, current.deviceToken) }
+                                            GatewayApi.unpair(current.serverUrl, current.deviceToken, current.gatewayId)
                                         }
-                                        prefs.clearCredential()
+                                        prefs.clearCredential(current.deviceId)
                                         cred = null
                                         cards = emptyList()
                                         statusText = "已解除配对并清除本机令牌"
+                                    } catch (e: Exception) {
+                                        if (GatewayApi.revoked(e, current.gatewayId)) invalidate(current)
+                                        else statusText = "远端撤销未确认，已保留配对。请重试或到飞牛管理页撤销。"
                                     } finally {
                                         busy = false
                                     }
                                 }
                             }
                         ) { Text("解除配对") }
+                    }
+                    if (confirmForget) {
+                        Text("仅清除本机不会撤销网关授权。请在飞牛管理页另行撤销。")
+                        Row {
+                            TextButton(enabled = !busy, onClick = { confirmForget = false }) { Text("取消") }
+                            TextButton(enabled = !busy, onClick = {
+                                val current = cred ?: return@TextButton
+                                prefs.clearCredential(current.deviceId)
+                                cred = null
+                                cards = emptyList()
+                                confirmForget = false
+                                statusText = "已清除本机凭据，远端授权未撤销"
+                            }) { Text("确认仅清除本机") }
+                        }
+                    } else {
+                        TextButton(enabled = !busy, onClick = { confirmForget = true }) { Text("仅清除本机") }
                     }
                 }
             }
@@ -237,6 +288,9 @@ private fun MainScreen(
                 ToggleRow("短信自动监听（取件码/影票/医院短信）", smsOn) {
                     smsOn = it; prefs.smsCaptureEnabled = it
                 }
+                ToggleRow("允许解析微信通知", wechat) { wechat = it; prefs.wechatEnabled = it }
+                ToggleRow("允许解析支付宝通知", alipay) { alipay = it; prefs.alipayEnabled = it }
+                ToggleRow("在镜像通知中显示号码和详情", details) { details = it; prefs.showDetails = it }
                 ToggleRow("推送后发本地通知（经运动健康弹到手表表盘）", mirrorOn) {
                     mirrorOn = it; prefs.watchMirrorNotifyEnabled = it
                 }
@@ -284,7 +338,7 @@ private fun MainScreen(
                                                 withContext(Dispatchers.IO) { GatewayApi.deleteCard(c.serverUrl, c.deviceToken, card.id) }
                                                 refreshCards()
                                             } catch (e: Exception) {
-                                                statusText = e.message ?: "删除失败"
+                                                if (GatewayApi.revoked(e, c.gatewayId)) invalidate(c) else statusText = e.message ?: "删除失败"
                                                 busy = false
                                             }
                                         }

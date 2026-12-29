@@ -9,7 +9,7 @@ import {
 const HOLD_STEP_MS: number = 40;
 
 function flashRenderKey(card: FlashCard): string {
-  return `${card.id}|${card.category}|${card.title}|${card.primaryCode}|${card.detail}|${card.expiresAt}`;
+  return `${card.version}|${card.id}|${card.category}|${card.title}|${card.primaryCode}|${card.detail}|${card.expiresAt}`;
 }
 
 function flashCategoryLabel(category: string): string {
@@ -47,7 +47,7 @@ function groupRenderKey(group: CardGroup): string {
 @Component
 export struct DashboardView {
   @StorageProp('groups') groups: CardGroup[] = [];
-  @StorageProp('flashCards') flashCards: FlashCard[] = [];
+  @StorageProp('flashCards') @Watch('onFlashChanged') flashCards: FlashCard[] = [];
   @StorageProp('lastSyncText') lastSyncText: string = '--:--:--';
   @StorageProp('dashboardStale') dashboardStale: boolean = false;
   @StorageProp('hasSyncedOnce') hasSyncedOnce: boolean = false;
@@ -88,6 +88,10 @@ export struct DashboardView {
     this.confirmingFlash = null;
   }
 
+  onFlashChanged(): void {
+    this.confirmingFlash = null;
+  }
+
   private async confirmDeleteFlash(): Promise<void> {
     const target: FlashCard | null = this.confirmingFlash;
     if (target === null || this.deletingFlash) {
@@ -95,7 +99,7 @@ export struct DashboardView {
     }
     this.deletingFlash = true;
     try {
-      await appController.deleteFlashCard(target.id);
+      await appController.deleteFlashCard(target.id, target.version ?? '');
     } finally {
       this.deletingFlash = false;
       this.confirmingFlash = null;

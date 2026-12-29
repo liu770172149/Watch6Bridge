@@ -28,7 +28,7 @@ data class RemoteFlashCard(
     val expiresAt: Long
 )
 
-class GatewayApiException(val status: Int, val code: String, message: String) : Exception(message)
+class GatewayApiException(val status: Int, val code: String, message: String, val gatewayId: String = "") : Exception(message)
 
 /**
  * Minimal HTTPS-only client for Watch6Gateway /watch/v1 phone-role endpoints.
@@ -38,6 +38,9 @@ object GatewayApi {
     private const val READ_TIMEOUT_MS = 8000
     private const val MAX_RESPONSE_BYTES = 128 * 1024
     private val UUID_V4_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+    fun revoked(e: Exception, gateway: String): Boolean = e is GatewayApiException &&
+        e.status == 401 && e.code == "unauthorized" && e.gatewayId == gateway && gateway.isNotBlank()
 
     fun isValidCardId(cardId: String): Boolean = UUID_V4_RE.matches(cardId)
 
@@ -132,9 +135,10 @@ object GatewayApi {
         requestJson("DELETE", "$base/watch/v1/cards/$cardId", token, null)
     }
 
-    fun unpair(serverUrl: String, token: String) {
+    fun unpair(serverUrl: String, token: String, gateway: String) {
         val base = normalizeHttpsOrigin(serverUrl)
-        requestJson("DELETE", "$base/watch/v1/pair", token, null)
+        val reply = requestJson("DELETE", "$base/watch/v1/pair", token, null)
+        check(reply.optBoolean("ok") && reply.optString("gatewayId") == gateway) { "远端撤销未确认" }
     }
 
     private fun readBoundedText(stream: java.io.InputStream): String {
@@ -158,6 +162,7 @@ object GatewayApi {
     private fun requestJson(method: String, urlStr: String, token: String?, body: JSONObject?): JSONObject {
         val conn = (URL(urlStr).openConnection() as HttpsURLConnection).apply {
             requestMethod = method
+            if (method == "POST" && token == null) setRequestProperty("X-Watch-Role", "phone")
             instanceFollowRedirects = false
             useCaches = false
             connectTimeout = CONNECT_TIMEOUT_MS
@@ -184,9 +189,12 @@ object GatewayApi {
             } catch (_: Exception) {
                 JSONObject()
             }
+            if (json.optInt("schemaVersion") != 1 || json.optString("gatewayId").isBlank()) {
+                throw GatewayApiException(502, "invalid_response", "网关响应未确认")
+            }
             if (status !in 200..299) {
                 val code = json.optString("code", "http_$status")
-                throw GatewayApiException(status, code, "网关返回 $status ($code)")
+                throw GatewayApiException(status, code, "网关返回 $status", json.optString("gatewayId"))
             }
             return json
         } finally {

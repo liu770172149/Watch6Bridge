@@ -14,7 +14,7 @@ class FlashSmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         if (context == null || intent == null) return
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
-        if (!AppPrefs(context).smsCaptureEnabled) return
+        if (!AppPrefs(context).permits("sms")) return
 
         val messages = Telephony.Sms.Intents.getMessagesFromIntent(intent) ?: return
         if (messages.isEmpty()) return
@@ -25,11 +25,6 @@ class FlashSmsReceiver : BroadcastReceiver() {
         }
         if (fullBody.isBlank()) return
         val pending = goAsync()
-        val dispatched = FlashDispatcher.onIncomingMessage(context, "短信", null, fullBody) {
-            pending.finish()
-        }
-        if (!dispatched) {
-            pending.finish()
-        }
+        FlashDispatcher.onIncomingMessage(context, "sms", null, fullBody) { pending.finish() }
     }
 }

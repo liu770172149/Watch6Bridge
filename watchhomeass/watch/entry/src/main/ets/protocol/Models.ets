@@ -10,6 +10,7 @@ export type ErrorScene = 'health' | 'pair' | 'dashboard' | 'action' | 'unpair';
 export type FlashCardCategory = 'parcel' | 'train' | 'movie' | 'hospital' | 'note';
 
 export interface FlashCard {
+  version?: string;
   id: string;
   category: FlashCardCategory;
   title: string;

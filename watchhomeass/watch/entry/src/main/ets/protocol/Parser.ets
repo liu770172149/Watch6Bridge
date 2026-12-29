@@ -31,6 +31,7 @@ interface RawHealth {
 }
 
 interface RawPair {
+  role?: string;
   schemaVersion?: number;
   gatewayId?: string;
   serverTime?: string;
@@ -59,6 +60,7 @@ interface RawGroup {
 }
 
 interface RawFlashCard {
+  version?: string;
   id?: string;
   category?: string;
   title?: string;
@@ -177,6 +179,7 @@ export function parsePairResponse(raw: string): PairData {
   if (
     obj.schemaVersion !== 1 ||
     !isNonEmptyString(obj.gatewayId) ||
+    (obj.role !== undefined && obj.role !== 'watch') ||
     !isNonEmptyString(obj.deviceId) ||
     !isNonEmptyString(obj.deviceToken) ||
     !TOKEN_RE.test(obj.deviceToken as string) ||
@@ -283,6 +286,7 @@ export function parseDashboardResponse(raw: string): DashboardData {
       continue;
     }
     flashCards.push({
+      version: typeof rf.version === 'string' ? rf.version : '',
       id: rf.id as string,
       category: cat,
       title: rf.title as string,

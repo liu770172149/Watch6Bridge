@@ -322,7 +322,7 @@ function renderMail163Status(st){
  const box=$('mail163-status');if(!box)return;
  if(!st||!st.enabled){box.textContent='未启用';return;}
  const t=st.lastSyncAt?new Date(st.lastSyncAt*1000).toLocaleString():'尚未同步';
- const res=st.lastResult==='ok'?('成功（本次处理 '+st.syncedCount+' 条）'):st.lastResult==='error'?('失败：'+(st.lastError||'未知错误')):'等待首次同步';
+ const res=st.running?'同步中':st.lastResult==='ok'?('成功（本次处理 '+st.syncedCount+' 条）'):st.lastResult==='error'?('已处理 '+st.syncedCount+' 条，失败：'+(st.lastError||'未知错误')):'等待首次同步';
  box.textContent='最近同步：'+t+' · '+res;
 }
 async function loadFlashTab(){
@@ -346,7 +346,7 @@ $('token').oninput=()=>{changed();invalidateHAEntities();};
 $('disable-tls').oninput=changed;
 if($('mail163-enabled'))$('mail163-enabled').onchange=()=>{if(draft){if(!draft.Mail163)draft.Mail163={};draft.Mail163.Enabled=$('mail163-enabled').checked;changed();}};
 if($('mail163-password'))$('mail163-password').oninput=changed;
-if($('mail163-sync'))$('mail163-sync').onclick=()=>action(async()=>{if(dirty)throw Error('请先保存 163 邮箱配置');const d=await api('mail163/sync',{});renderMail163Status(d.mail163);message('163 邮箱 12306 同步完成','success');await loadFlashTab();});
+if($('mail163-sync'))$('mail163-sync').onclick=()=>action(async()=>{if(dirty)throw Error('请先保存 163 邮箱配置');let d;try{d=await api('mail163/sync',{});}catch(e){await loadFlashTab();throw e;}renderMail163Status(d.mail163);message('163 邮箱 12306 同步完成','success');await loadFlashTab();});
 if($('cards-refresh'))$('cards-refresh').onclick=()=>action(loadFlashTab);
 $('refresh').onclick=()=>action(async()=>{await load();message('状态已更新','success');});
 $('discard').onclick=()=>action(async()=>{if(!dirty||confirm('放弃未保存修改？'))await load(true);});

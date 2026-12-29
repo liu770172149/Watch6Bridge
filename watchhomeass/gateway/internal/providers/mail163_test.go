@@ -167,7 +167,7 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesGBKAndRefund(t *testing.T) {
 							_, _ = fmt.Fprintf(c, "%s NO EXAMINE Unsafe Login\r\n", tag)
 							continue
 						}
-						_, _ = fmt.Fprintf(c, "%s OK [READ-ONLY] EXAMINE completed\r\n", tag)
+						_, _ = fmt.Fprintf(c, "* OK [UIDVALIDITY 7] valid\r\n%s OK [READ-ONLY] EXAMINE completed\r\n", tag)
 					case strings.HasPrefix(upper, "UID SEARCH "):
 						mu.Lock()
 						uids := make([]string, 0, len(mails))
@@ -253,5 +253,104 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesGBKAndRefund(t *testing.T) {
 	cards, err = st.ListActiveFlashCards(context.Background(), time.Now())
 	if err != nil || len(cards) != 0 {
 		t.Fatalf("expected 0 cards after refund, got %+v err=%v", cards, err)
+	}
+}
+
+func TestOrderedMailboxCursor(t *testing.T) {
+	var ids []uint64
+	for i := 21; i > 0; i-- {
+		ids = append(ids, uint64(i))
+	}
+	first := pendingUIDs(ids, 0)
+	second := pendingUIDs(ids, 20)
+	if len(first) != 20 || first[0] != 1 || first[19] != 20 || len(second) != 1 || second[0] != 21 {
+		t.Fatal("mail history must be processed oldest first")
+	}
+	m := &Mail163Syncer{}
+	key := m.cursorKey("7")
+	m.cfg.Username = "other@example.invalid"
+	if key == m.cursorKey("7") || m.cursorKey("7") == m.cursorKey("8") {
+		t.Fatal("mailbox cursor must be scoped")
+	}
+}
+
+func TestTrainPartyAndGate(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	action := Parse12306Mail("购票", "2026年12月30日G88次 05车08A号、05车08B号 检票口A3", now, now)
+	if action == nil || action.Card == nil || action.Card.PrimaryCode != "05车08A、05车08B" {
+		t.Fatal("missing party")
+	}
+	card := action.Card
+	apply := func(cursor string, c *store.FlashCard, seats string) {
+		t.Helper()
+		if _, err := st.ApplyMail(ctx, "test", cursor, c, action.DedupeKey, seats, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("1", card, "")
+	card.Detail = "检票口B6"
+	apply("2", card, "")
+	apply("3", nil, "")
+	rows, err := st.ListActiveFlashCards(ctx, now)
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Detail, "退票待核对") || strings.Contains(rows[0].Detail, "A3") || !strings.Contains(rows[0].Detail, "B6") {
+		t.Fatalf("ambiguous refund or gate: %+v", rows)
+	}
+	apply("4", nil, "05车08A")
+	rows, err = st.ListActiveFlashCards(ctx, now)
+	if err != nil || len(rows) != 1 || rows[0].PrimaryCode != "05车08B" {
+		t.Fatal("partial refund removed wrong seat")
+	}
+	card.Title = ""
+	if _, err := st.ApplyMail(ctx, "test", "5", card, "", "", now); err == nil {
+		t.Fatal("invalid card accepted")
+	}
+	if v, err := st.GetMeta(ctx, "test"); err != nil || v != "4" {
+		t.Fatal("failed write advanced cursor")
+	}
+}
+
+func TestMailCapacityRetry(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	now := time.Now()
+	ctx := context.Background()
+	card := store.FlashCard{Category: "note", Source: "phone_share", Title: "fixture", PrimaryCode: "sample", ExpiresAt: now.Unix() + 3600}
+	var id string
+	for i := 0; i < store.MaxActiveFlashCards; i++ {
+		created, err := st.UpsertFlashCard(ctx, card, "fixture", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = created.ID
+	}
+	card.Category, card.Source = "train", "mail_163"
+	if _, err := st.ApplyMail(ctx, "cursor", "1", &card, "", "", now); err != store.ErrCardLimit {
+		t.Fatalf("expected capacity error, got %v", err)
+	}
+	if _, err := st.GetMeta(ctx, "cursor"); err != store.ErrNotFound {
+		t.Fatal("cursor advanced at capacity")
+	}
+	if err := st.DeleteFlashCard(ctx, id, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ApplyMail(ctx, "cursor", "1", &card, "", "", now); err != nil {
+		t.Fatal(err)
 	}
 }

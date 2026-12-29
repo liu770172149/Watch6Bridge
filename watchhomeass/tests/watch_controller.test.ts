@@ -365,7 +365,10 @@ async function main(): Promise<void> {
   // Temporary flash cards: dashboard populates flashCards and deleteFlashCard issues DELETE /cards/<id> and removes card locally.
   app = await setup();
   const flashId = '00010203-0405-4607-8809-0a0b0c0d0e0f';
+  let expiry = Math.floor(Date.now() / 1000) + 3600;
   const deletedCardPaths: string[] = [];
+  const deleteGate = deferred<void>();
+  let deletion = 0;
   hooks.http = async (url, opts) => {
     const path = new URL(url).pathname;
     if (path.endsWith('/dashboard')) {
@@ -381,22 +384,43 @@ async function main(): Promise<void> {
           primaryCode: '12-3-4567',
           detail: '快递取件码',
           source: 'phone_auto',
-          expiresAt: 2000000000
+          expiresAt: expiry
         }]
       });
     }
     if (path === '/watch/v1/cards/' + flashId && opts.method === http.RequestMethod.DELETE) {
       deletedCardPaths.push(path);
-      return json(200, { ...base, deleted: true });
+      deletion++;
+      if (deletion === 1) return { responseCode: 404, result: '<html>not found</html>' };
+      if (deletion === 2) return json(200, { ...base, gatewayId: 'wrong', ok: true });
+      if (deletion === 3) await deleteGate.promise;
+      if (deletion === 4) return json(404, { ...base, code: 'not_found' });
+      return json(200, { ...base, ok: true });
     }
     throw Error('unexpected route ' + path);
   };
   expect(await app.refreshDashboard(true), true, 'flash dashboard sync');
   expect((AppStorage.get<unknown[]>('flashCards') ?? []).length, 1, 'flash card stored in AppStorage');
-  expect(await app.deleteFlashCard(flashId), true, 'deleteFlashCard succeeds');
-  expect(deletedCardPaths.length, 1, 'DELETE /watch/v1/cards/<id> sent once');
+  expect(await app.deleteFlashCard(flashId), false, 'proxy 404 rejected');
+  expect(await app.deleteFlashCard(flashId), false, 'wrong gateway rejected');
+  expect((AppStorage.get<unknown[]>('flashCards') ?? []).length, 1, 'ambiguous delete retains flash');
+  const deleting = app.deleteFlashCard(flashId);
+  await until(() => deletion === 3);
+  expect(await app.refreshDashboard(true), false, 'delete excludes refresh');
+  deleteGate.resolve();
+  expect(await deleting, true, 'deleteFlashCard succeeds');
+  expect(deletedCardPaths.length, 3, 'no automatic DELETE retry');
+  await app.refreshDashboard(false);
+  expect(await app.deleteFlashCard(flashId), true, 'verified not_found accepted');
   expect((AppStorage.get<unknown[]>('flashCards') ?? []).length, 0, 'flash card removed from AppStorage');
   expect(AppStorage.get('bannerKind'), 'success', 'deleteFlashCard shows success banner');
+  expiry = Math.floor(Date.now() / 1000) - 1;
+  await app.refreshDashboard(false);
+  expect((AppStorage.get<unknown[]>('flashCards') ?? []).length, 0, 'expired flash hidden');
+  expiry = (Date.now() + 100) / 1000;
+  await app.refreshDashboard(false);
+  await until(() => (AppStorage.get<unknown[]>('flashCards') ?? []).length === 0);
+  expect(deletedCardPaths.length, 4, 'expiry never issues DELETE');
   app.onDestroy();
 
   console.log('Controller regression assertions passed: ' + passed);

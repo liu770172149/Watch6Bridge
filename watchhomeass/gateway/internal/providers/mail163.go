@@ -4,9 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,7 +37,6 @@ const (
 	maxMailBytes       = 256 * 1024
 	maxMailsPerSync    = 20
 	mailLookbackDays   = 7
-	seenUIDMetaKey     = "mail163_seen_uids"
 )
 
 // Mail163Status exposes sanitized sync status to the local admin UI.
@@ -127,9 +126,7 @@ func (m *Mail163Syncer) setStatus(running bool, result, errCode string, synced i
 		m.status.LastResult = result
 		m.status.LastError = errCode
 		m.status.LastSyncAt = now.Unix()
-		if result == "ok" {
-			m.status.SyncedCount = synced
-		}
+		m.status.SyncedCount = synced
 	}
 }
 
@@ -138,7 +135,9 @@ func (m *Mail163Syncer) SyncNow(ctx context.Context) (Mail163Status, error) {
 	if m == nil {
 		return Mail163Status{Enabled: false, LastResult: "disabled"}, nil
 	}
-	m.syncMu.Lock()
+	if !m.syncMu.TryLock() {
+		return m.Status(), errors.New("mail sync already running")
+	}
 	defer m.syncMu.Unlock()
 
 	now := time.Now()
@@ -148,41 +147,30 @@ func (m *Mail163Syncer) SyncNow(ctx context.Context) (Mail163Status, error) {
 
 	synced, errCode, err := m.runSync(syncCtx, now)
 	if err != nil {
-		m.setStatus(false, "error", errCode, 0, time.Now())
+		m.setStatus(false, "error", errCode, synced, time.Now())
 		return m.Status(), err
 	}
 	m.setStatus(false, "ok", "", synced, time.Now())
 	return m.Status(), nil
 }
 
-func (m *Mail163Syncer) loadSeenUIDs(ctx context.Context) map[uint64]bool {
-	out := map[uint64]bool{}
-	raw, err := m.store.GetMeta(ctx, seenUIDMetaKey)
-	if err != nil || raw == "" {
-		return out
-	}
-	var list []uint64
-	if json.Unmarshal([]byte(raw), &list) == nil {
-		for _, u := range list {
-			out[u] = true
-		}
-	}
-	return out
+func (m *Mail163Syncer) cursorKey(validity string) string {
+	return fmt.Sprintf("mail163:INBOX:%x:%s", sha256.Sum256([]byte(m.cfg.IMAPAddr+"|"+m.cfg.Username)), validity)
 }
 
-func (m *Mail163Syncer) saveSeenUIDs(ctx context.Context, seen map[uint64]bool) {
-	list := make([]uint64, 0, len(seen))
-	for u := range seen {
-		list = append(list, u)
+func pendingUIDs(uids []uint64, last uint64) []uint64 {
+	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
+	var pending []uint64
+	for _, u := range uids {
+		if u > last {
+			pending = append(pending, u)
+			last = u
+			if len(pending) == maxMailsPerSync {
+				break
+			}
+		}
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
-	if len(list) > 200 {
-		list = list[len(list)-200:]
-	}
-	b, err := json.Marshal(list)
-	if err == nil {
-		_ = m.store.SetMeta(ctx, seenUIDMetaKey, string(b))
-	}
+	return pending
 }
 
 func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string, error) {
@@ -199,7 +187,8 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 	if err := c.sendID(); err != nil {
 		return 0, "imap_id_failed", errors.New("imap ID command failed")
 	}
-	if err := c.examineInbox(); err != nil {
+	validity, err := c.examineInbox()
+	if err != nil {
 		return 0, "imap_examine_failed", errors.New("imap EXAMINE INBOX failed")
 	}
 
@@ -208,55 +197,47 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 	if err != nil {
 		return 0, "imap_search_failed", errors.New("imap search failed")
 	}
-	seen := m.loadSeenUIDs(ctx)
-	fresh := make([]uint64, 0, len(uids))
-	for _, u := range uids {
-		if !seen[u] {
-			fresh = append(fresh, u)
-		}
+	key := m.cursorKey(validity)
+	var last uint64
+	rawCursor, err := m.store.GetMeta(ctx, key)
+	if err == nil {
+		last, err = strconv.ParseUint(rawCursor, 10, 64)
 	}
-	sort.Slice(fresh, func(i, j int) bool { return fresh[i] < fresh[j] })
-	if len(fresh) > maxMailsPerSync {
-		fresh = fresh[len(fresh)-maxMailsPerSync:]
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return 0, "cursor_read_failed", err
 	}
-
 	applied := 0
-	for _, u := range fresh {
-		metaSize, hdrFrom, hdrSubject, err := c.uidFetchMeta(u)
+	for _, u := range pendingUIDs(uids, last) {
+		size, from, subject, err := c.uidFetchMeta(u)
 		if err != nil {
-			// Abort loop on IMAP stream error rather than reusing a desynced connection.
-			break
+			return applied, "imap_header_failed", err
 		}
-		if !is12306Message(hdrFrom, hdrSubject) || metaSize > maxMailBytes {
-			seen[u] = true
-			continue
+		var action *TrainMailAction
+		if is12306Message(from, subject) && size <= maxMailBytes {
+			raw, err := c.uidFetchBodyPeek(u)
+			if err != nil || len(raw) == 0 {
+				return applied, "imap_body_failed", errors.New("mail body unavailable")
+			}
+			from, subject, body, date := parseRawEmail(raw, now)
+			if is12306Message(from, subject) {
+				action = Parse12306Mail(subject, body, date, now)
+			}
 		}
-		raw, err := c.uidFetchBodyPeek(u)
-		if err != nil {
-			break
-		}
-		seen[u] = true
-		from, subject, body, mailDate := parseRawEmail(raw, now)
-		if !is12306Message(from, subject) {
-			continue
-		}
-		action := Parse12306Mail(subject, body, mailDate, now)
+		cursor := strconv.FormatUint(u, 10)
 		if action == nil {
-			continue
-		}
-		if action.Refund && action.DedupeKey != "" {
-			if n, err := m.store.DeleteFlashCardByDedupe(ctx, action.DedupeKey, "mail_163"); err == nil && n > 0 {
-				applied++
+			if err := m.store.SetMeta(ctx, key, cursor); err != nil {
+				return applied, "cursor_write_failed", err
 			}
 			continue
 		}
-		if action.Card != nil {
-			if _, err := m.store.UpsertFlashCard(ctx, *action.Card, "mail_163", now); err == nil {
-				applied++
-			}
+		changed, err := m.store.ApplyMail(ctx, key, cursor, action.Card, action.DedupeKey, action.Seats, now)
+		if err != nil {
+			return applied, "card_write_failed", err
+		}
+		if changed {
+			applied++
 		}
 	}
-	m.saveSeenUIDs(ctx, seen)
 	c.logout()
 	return applied, "", nil
 }
@@ -361,9 +342,19 @@ func (c *imapClient) sendID() error {
 	return err
 }
 
-func (c *imapClient) examineInbox() error {
-	_, err := c.cmd("EXAMINE INBOX")
-	return err
+var uidValidityRE = regexp.MustCompile(`(?i)\[UIDVALIDITY ([0-9]+)\]`)
+
+func (c *imapClient) examineInbox() (string, error) {
+	lines, err := c.cmd("EXAMINE INBOX")
+	if err != nil {
+		return "", err
+	}
+	for _, line := range lines {
+		if match := uidValidityRE.FindStringSubmatch(line); len(match) == 2 {
+			return match[1], nil
+		}
+	}
+	return "", errors.New("missing UIDVALIDITY")
 }
 
 func (c *imapClient) logout() {
@@ -627,6 +618,7 @@ func is12306Message(from, subject string) bool {
 // TrainMailAction represents a parsed 12306 ticket upsert or refund deletion.
 type TrainMailAction struct {
 	Refund    bool
+	Seats     string
 	DedupeKey string
 	Card      *store.FlashCard
 }
@@ -690,8 +682,13 @@ func Parse12306Mail(subject, body string, mailDate, now time.Time) *TrainMailAct
 	dateStr := fmt.Sprintf("%04d-%02d-%02d", year, month, day)
 	dedupeKey := fmt.Sprintf("train:%s:%s", dateStr, trainNo)
 
+	var seats []string
+	for _, match := range seatRE.FindAllStringSubmatch(combined, -1) {
+		seats = append(seats, match[1]+"车"+strings.TrimSuffix(match[2], "号"))
+	}
+	seatList := strings.Join(store.TrainSeats(strings.Join(seats, "、")), "、")
 	if isRefundMail(subject, body) {
-		return &TrainMailAction{Refund: true, DedupeKey: dedupeKey}
+		return &TrainMailAction{Refund: true, DedupeKey: dedupeKey, Seats: seatList}
 	}
 
 	hour, minute := 23, 59
@@ -721,9 +718,8 @@ func Parse12306Mail(subject, body string, mailDate, now time.Time) *TrainMailAct
 	}
 
 	primaryCode := trainNo
-	if m := seatRE.FindStringSubmatch(combined); len(m) == 3 {
-		seat := strings.TrimSuffix(m[2], "号")
-		primaryCode = fmt.Sprintf("%s车%s", m[1], seat)
+	if seatList != "" {
+		primaryCode = seatList
 	}
 
 	detailParts := []string{fmt.Sprintf("%02d-%02d", month, day)}

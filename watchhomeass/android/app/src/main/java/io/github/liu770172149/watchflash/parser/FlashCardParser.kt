@@ -21,7 +21,19 @@ object FlashCardParser {
     const val TTL_PARCEL_SEC = 72L * 3600L
     const val TTL_DEFAULT_SEC = 24L * 3600L
 
-    val ALLOWED_PACKAGES = setOf(
+    private val smsPackages = setOf("com.android.mms", "com.oplus.mms", "com.coloros.mms")
+    fun permits(pkg: String, notifications: Boolean, sms: Boolean, wechat: Boolean, alipay: Boolean): Boolean {
+        if (pkg == "sms") return sms
+        if (!notifications || pkg !in ALLOWED_PACKAGES) return false
+        return when (pkg) {
+            in smsPackages -> sms
+            "com.tencent.mm" -> wechat
+            "com.eg.android.AlipayGphone" -> alipay
+            else -> true
+        }
+    }
+
+    private val ALLOWED_PACKAGES = setOf(
         "com.cainiao.wireless",
         "com.fcbox.hivebox",
         "com.sf.activity",
@@ -52,12 +64,12 @@ object FlashCardParser {
 
     private val movieHintRe = Regex("""(电影票|影城|影院|取票码|淘票票|猫眼|影厅|排\d+座)""")
     private val movieCodeRe = Regex("""(?:取票码|兑换码|取票号)[:：\s为是]*([A-Za-z0-9\-]{4,16})""")
-    private val movieSeatRe = Regex("""(\d+号?厅[^\s，,。；;]{0,12}\d+排\d+座)""")
+    private val movieSeatRe = Regex("""(\d+号?厅\s*\d+排\d+座)""")
     private val movieHallRe = Regex("""(\d+号厅)""")
 
     private val hospitalHintRe = Regex("""(医院|门诊|候诊|叫号|诊室|挂号成功|就诊号|排队|前方还有)""")
     private val hospitalQueueRe = Regex("""(?:前面|前方)(?:还有|等待)?\s*(\d+)\s*人""")
-    private val hospitalRoomRe = Regex("""([A-Za-z0-9\u4e00-\u9fa5]{1,8}诊室|门诊[0-9A-Za-z一二三四五六七八九十]+楼?[^\s，,。]{0,6})""")
+    private val hospitalRoomRe = Regex("""([A-Za-z0-9]{1,6}诊室|门诊[0-9A-Za-z一二三四五六七八九十]+楼?)""")
     private val hospitalNumRe = Regex("""(?:就诊号|排队号|序号|号码)[:：\s为是]*([A-Za-z]?\d{1,4}号?)""")
 
     fun parseAuto(title: String?, body: String?, nowMs: Long = System.currentTimeMillis()): ParsedFlashCard? {
@@ -67,20 +79,20 @@ object FlashCardParser {
         val combined = "$t $b".trim()
         if (combined.isEmpty()) return null
 
-        parseParcel(t, b, combined)?.let { return it }
+        parseParcel(combined)?.let { return it }
         parseTrain(combined, nowMs)?.let { return it }
-        parseMovie(t, combined)?.let { return it }
-        parseHospital(t, combined)?.let { return it }
+        parseMovie(combined)?.let { return it }
+        parseHospital(combined)?.let { return it }
         return null
     }
 
-    private fun parseParcel(title: String, body: String, combined: String): ParsedFlashCard? {
+    private fun parseParcel(combined: String): ParsedFlashCard? {
         if (!parcelHintRe.containsMatchIn(combined)) return null
         val code = parcelDashCodeRe.find(combined)?.groupValues?.get(1)
             ?: parcelLabeledCodeRe.find(combined)?.groupValues?.get(1)
             ?: return null
         val brand = parcelBrandRe.find(combined)?.groupValues?.get(1)
-            ?: if (title.isNotBlank() && title.length <= 16) title else "快递取件"
+            ?: "快递取件"
         return ParsedFlashCard(
             category = "parcel",
             title = limitRunes(brand, 24),
@@ -92,7 +104,7 @@ object FlashCardParser {
     }
 
     private fun parseTrain(combined: String, nowMs: Long): ParsedFlashCard? {
-        if (!trainHintRe.containsMatchIn(combined)) return null
+        if (!trainHintRe.containsMatchIn(combined) || combined.contains("退票成功") || combined.contains("已退票")) return null
         val trainNo = (trainNoCnRe.find(combined)?.groupValues?.get(1)
             ?: trainNoRe.find(combined)?.groupValues?.get(1))?.uppercase(Locale.ROOT)
             ?: return null
@@ -122,9 +134,10 @@ object FlashCardParser {
         }
         val dateStr = String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day)
 
-        val seat = seatRe.find(combined)?.let {
+        val seat = seatRe.findAll(combined).map {
             "${it.groupValues[1]}车${it.groupValues[2].removeSuffix("号")}"
-        }
+        }.distinct().joinToString("、").ifEmpty { null }
+        if (seat != null && seat.length > 64) return null
         val gate = gateRe.find(combined)?.groupValues?.get(1)
         val timeText = timeRe.find(combined)?.let { "${it.groupValues[1].padStart(2, '0')}:${it.groupValues[2]}开" }
         val route = stationRe.find(combined)?.let {
@@ -142,20 +155,20 @@ object FlashCardParser {
         return ParsedFlashCard(
             category = "train",
             title = limitRunes(title, 32),
-            primaryCode = limitRunes(primary, 32),
+            primaryCode = limitRunes(primary, 64),
             detail = limitRunes(details, 64),
             dedupeKey = "train:$dateStr:$trainNo",
             ttlSec = TTL_DEFAULT_SEC
         )
     }
 
-    private fun parseMovie(title: String, combined: String): ParsedFlashCard? {
+    private fun parseMovie(combined: String): ParsedFlashCard? {
         if (!movieHintRe.containsMatchIn(combined)) return null
         val code = movieCodeRe.find(combined)?.groupValues?.get(1)
         val seat = movieSeatRe.find(combined)?.groupValues?.get(1)
         val hall = movieHallRe.find(combined)?.groupValues?.get(1)
         val primary = code ?: seat ?: return null
-        val cardTitle = if (title.isNotBlank() && title.length <= 20) title else "电影票"
+        val cardTitle = "电影票"
         val detail = listOfNotNull(seat?.takeIf { it != primary }, hall?.takeIf { seat == null }).joinToString(" · ")
         return ParsedFlashCard(
             category = "movie",
@@ -167,7 +180,7 @@ object FlashCardParser {
         )
     }
 
-    private fun parseHospital(title: String, combined: String): ParsedFlashCard? {
+    private fun parseHospital(combined: String): ParsedFlashCard? {
         if (!hospitalHintRe.containsMatchIn(combined)) return null
         val queue = hospitalQueueRe.find(combined)?.groupValues?.get(1)
         val room = hospitalRoomRe.find(combined)?.groupValues?.get(1)
@@ -182,7 +195,7 @@ object FlashCardParser {
             room?.takeIf { it != primary },
             num?.takeIf { queue != null }?.let { "${it.removeSuffix("号")}号" }
         ).joinToString(" · ")
-        val cardTitle = if (title.isNotBlank() && title.length <= 20) title else "医院候诊"
+        val cardTitle = "医院候诊"
         return ParsedFlashCard(
             category = "hospital",
             title = limitRunes(cardTitle, 24),

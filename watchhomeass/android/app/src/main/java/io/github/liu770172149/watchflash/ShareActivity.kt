@@ -107,6 +107,10 @@ class ShareActivity : ComponentActivity() {
                                         errorText = "请先打开「腕上闪卡」完成飞牛网关配对"
                                         return@Button
                                     }
+                                    if (cred.expiresAt > 0 && cred.expiresAt <= System.currentTimeMillis() / 1000) {
+                                        errorText = "授权已过期，请重新配对"
+                                        return@Button
+                                    }
                                     val card = FlashCardParser.buildManualShareCard(title, summary, ttlSec)
                                     if (card == null) {
                                         errorText = "内容无效或被安全策略拦截"
@@ -120,11 +124,14 @@ class ShareActivity : ComponentActivity() {
                                                 GatewayApi.upsertCard(cred.serverUrl, cred.deviceToken, card)
                                             }
                                             if (prefs.watchMirrorNotifyEnabled) {
-                                                FlashDispatcher.postWatchMirrorNotification(this@ShareActivity, card)
+                                                runCatching { FlashDispatcher.postWatchMirrorNotification(this@ShareActivity, card) }
                                             }
                                             finish()
                                         } catch (e: Exception) {
-                                            errorText = e.message ?: "发送失败"
+                                            if (GatewayApi.revoked(e, cred.gatewayId)) {
+                                                prefs.clearCredential(cred.deviceId)
+                                                errorText = "授权已失效，请重新配对"
+                                            } else errorText = e.message ?: "发送失败"
                                             busy = false
                                         }
                                     }

@@ -409,7 +409,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if e := s.store.DeleteFlashCard(r.Context(), id, d.ID); e != nil {
+		if e := s.store.DeleteCardVersion(r.Context(), id, d.ID, r.Header.Get("X-Flash-Version")); e != nil {
+			if errors.Is(e, store.ErrConflict) {
+				s.fail(w, 409, "card_changed")
+				return
+			}
 			s.storeError(w, e)
 			return
 		}
@@ -479,7 +483,7 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 	s.mutation.Lock()
 	defer s.mutation.Unlock()
 	c, rev := s.Config()
-	d, token, e := s.store.Pair(r.Context(), req.PairCode, req.DeviceID, req.Name, c.Server.TokenTTL, time.Now())
+	d, token, e := s.store.PairForRole(r.Context(), req.PairCode, req.DeviceID, req.Name, c.Server.TokenTTL, time.Now(), r.Header.Get("X-Watch-Role"))
 	if e != nil {
 		s.storeError(w, e)
 		return
@@ -488,6 +492,7 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 }
 
 type flashCardWire struct {
+	Version     string `json:"version"`
 	ID          string `json:"id"`
 	Category    string `json:"category"`
 	Title       string `json:"title"`
@@ -500,6 +505,7 @@ type flashCardWire struct {
 
 func toFlashCardWire(c store.FlashCard) flashCardWire {
 	return flashCardWire{
+		Version:     c.Version(),
 		ID:          c.ID,
 		Category:    c.Category,
 		Title:       c.Title,

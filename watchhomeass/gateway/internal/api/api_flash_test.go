@@ -86,6 +86,9 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create phone code failed: %v", err)
 	}
+	if _, _, err := st.PairForRole(context.Background(), phoneCode, uuid.NewString(), "watch", 3600, time.Now(), "watch"); err == nil {
+		t.Fatal("wrong role must not consume the phone code")
+	}
 	rec := doJSON(t, srv, "POST", "/watch/v1/pair", "", map[string]any{
 		"pairCode":   phoneCode,
 		"deviceId":   uuid.NewString(),
@@ -190,6 +193,10 @@ func TestFlashCardsAndRoleIsolation(t *testing.T) {
 	}
 	if len(dash.FlashCards) != 1 || dash.FlashCards[0].Title != "G1234 上海→杭州" || dash.FlashCards[0].PrimaryCode != "05车08F" || dash.FlashCards[0].Detail != "12-30 14:20开 · 检票口A3" {
 		t.Fatalf("unexpected dashboard flashCards: %+v", dash.FlashCards)
+	}
+
+	if err := st.DeleteCardVersion(context.Background(), dash.FlashCards[0].ID, "watch", "obsolete"); err != store.ErrConflict {
+		t.Fatalf("stale version must not delete: %v", err)
 	}
 
 	// 5. Watch deletes the flash card and dashboard becomes empty.

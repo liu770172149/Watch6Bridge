@@ -1,6 +1,9 @@
 package io.github.liu770172149.watchflash.parser
 
 import io.github.liu770172149.watchflash.net.GatewayApi
+import io.github.liu770172149.watchflash.capture.SentWindow
+import io.github.liu770172149.watchflash.capture.shouldRetry
+import io.github.liu770172149.watchflash.net.GatewayApiException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -88,5 +91,37 @@ class FlashCardParserTest {
         assertEquals("phone_share", card.source)
         assertEquals(60, card.primaryCode.length)
         assertEquals(7200L, card.ttlSec)
+    }
+
+    @Test
+    fun capturePolicyAndSafeTitles() {
+        for (pkg in listOf("sms", "com.android.mms", "com.oplus.mms", "com.coloros.mms")) {
+            assertFalse(FlashCardParser.permits(pkg, true, false, true, true))
+        }
+        assertFalse(FlashCardParser.permits("com.tencent.mm", true, true, false, false))
+        assertFalse(FlashCardParser.permits("com.eg.android.AlipayGphone", true, true, false, false))
+        assertTrue(FlashCardParser.permits("com.tencent.mm", true, true, true, false))
+        assertEquals("快递取件", FlashCardParser.parseAuto("私人群聊", "取件码 123456")?.title)
+        assertEquals("电影票", FlashCardParser.parseAuto("私人群聊", "电影票 取票码 123456")?.title)
+        assertEquals("医院候诊", FlashCardParser.parseAuto("私人群聊", "医院 就诊号 A12")?.title)
+        assertEquals("05车08A、05车08B", FlashCardParser.parseAuto("铁路", "G88次 05车08A号 05车08B号")?.primaryCode)
+    }
+
+    @Test
+    fun onlySuccessfulDeliveryStartsCooldown() {
+        var now = 0L
+        val sent = SentWindow { now }
+        assertFalse(sent.contains("fixture"))
+        assertTrue(shouldRetry(java.io.IOException(), 0))
+        assertFalse(sent.contains("fixture"))
+        assertFalse(shouldRetry(java.io.IOException(), 2))
+        sent.success("fixture")
+        assertTrue(sent.contains("fixture"))
+        now += 60000
+        assertFalse(sent.contains("fixture"))
+        val denied = GatewayApiException(401, "unauthorized", "test", "gateway")
+        assertTrue(GatewayApi.revoked(denied, "gateway"))
+        assertFalse(GatewayApi.revoked(denied, "other"))
+        assertFalse(shouldRetry(denied, 0))
     }
 }
