@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Watch bezel ring harmonizing with WATCH 6 WatchHomeAss icon -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,26 A28,28 0 1,0 54,82 A28,28 0 1,0 54,26 Z"
+        android:strokeColor="#146356"
+        android:strokeWidth="4.5" />
+    <!-- Rounded temporary flash card -->
+    <path
+        android:fillColor="#E8EFF7"
+        android:pathData="M45,37 H63 Q68,37 68,42 V66 Q68,71 63,71 H45 Q40,71 40,66 V42 Q40,37 45,37 Z" />
+    <!-- Emerald teal lightning flash bolt -->
+    <path
+        android:fillColor="#1CC9A0"
+        android:pathData="M56,43 L47.5,55.5 H53.5 L51.5,65 L60.5,52.5 H54.5 Z" />
+</vector>

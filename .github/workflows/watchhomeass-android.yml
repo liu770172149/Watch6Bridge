@@ -44,16 +44,40 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
 
+      - name: Prepare persistent signing keystore
+        if: github.ref == 'refs/heads/main'
+        env:
+          WATCHFLASH_KEYSTORE_B64: ${{ secrets.WATCHFLASH_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$WATCHFLASH_KEYSTORE_B64" ]]; then
+            ks="$RUNNER_TEMP/watchflash.p12"
+            printf '%s' "$WATCHFLASH_KEYSTORE_B64" | base64 --decode > "$ks"
+            chmod 600 "$ks"
+            echo "WATCHFLASH_KEYSTORE_PATH=$ks" >> "$GITHUB_ENV"
+            echo "Persistent signing keystore loaded."
+          else
+            echo "Persistent signing secrets not configured; falling back to ephemeral debug keystore."
+          fi
+
       - name: Run unit tests and compile Debug APK
         working-directory: watchhomeass/android
+        env:
+          WATCHFLASH_STORE_PASSWORD: ${{ secrets.WATCHFLASH_STORE_PASSWORD }}
+          WATCHFLASH_KEY_ALIAS: ${{ secrets.WATCHFLASH_KEY_ALIAS }}
+          WATCHFLASH_KEY_PASSWORD: ${{ secrets.WATCHFLASH_KEY_PASSWORD }}
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Clean up temporary signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/watchflash.p12"
 
       - name: Verify APK and compute SHA-256
         working-directory: watchhomeass/android
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
           test -s "$apk"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
           mkdir -p dist
           cp "$apk" dist/WatchFlash-debug.apk
           cd dist

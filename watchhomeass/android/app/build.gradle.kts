@@ -10,8 +10,22 @@ android {
         applicationId = "io.github.liu770172149.watchflash"
         minSdk = 28
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.3-dev"
+        versionCode = 5
+        versionName = "0.1.4-dev"
+    }
+    signingConfigs {
+        getByName("debug") {
+            val ksPath = System.getenv("WATCHFLASH_KEYSTORE_PATH")?.trim().orEmpty()
+            val ksPass = System.getenv("WATCHFLASH_STORE_PASSWORD").orEmpty()
+            val alias = System.getenv("WATCHFLASH_KEY_ALIAS")?.trim().orEmpty()
+            val keyPass = System.getenv("WATCHFLASH_KEY_PASSWORD").orEmpty()
+            if (ksPath.isNotEmpty() && ksPass.isNotEmpty() && alias.isNotEmpty() && keyPass.isNotEmpty() && file(ksPath).isFile) {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = alias
+                keyPassword = keyPass
+            }
+        }
     }
     buildFeatures {
         compose = true

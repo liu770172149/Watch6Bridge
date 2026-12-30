@@ -150,7 +150,7 @@ object FlashDispatcher {
         }
         val details = AppPrefs(context).showDetails
         val notif = Notification.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(io.github.liu770172149.watchflash.R.drawable.ic_stat_flash)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle(if (details) "$catLabel · ${card.title}" else "腕上闪卡")
             .setContentText(if (details) content else "收到新闪卡，联网后同步")

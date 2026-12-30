@@ -74,6 +74,7 @@ class AppPrefs(context: Context) {
     fun saveCredential(cred: PhoneCredential) = synchronized(AppPrefs::class.java) {
         val (ivB64, ctB64) = encryptToken(cred.deviceToken)
         prefs.edit()
+            .putInt("cred_schema_version", 1)
             .putString("cred_server_url", cred.serverUrl)
             .putString("cred_gateway_id", cred.gatewayId)
             .putString("cred_device_id", cred.deviceId)
@@ -81,7 +82,7 @@ class AppPrefs(context: Context) {
             .putString("cred_token_iv", ivB64)
             .putString("cred_token_ct", ctB64)
             .putString("last_server_url", cred.serverUrl)
-            .apply()
+            .commit()
     }
 
     fun loadCredential(): PhoneCredential? = synchronized(AppPrefs::class.java) {
@@ -105,7 +106,7 @@ class AppPrefs(context: Context) {
             .remove("cred_expiry")
             .remove("cred_token_iv")
             .remove("cred_token_ct")
-            .apply()
+            .commit()
     }
 
     private fun getOrCreateKey(): SecretKey {
