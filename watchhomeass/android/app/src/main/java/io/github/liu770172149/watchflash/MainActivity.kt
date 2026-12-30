@@ -1,11 +1,14 @@
 package io.github.liu770172149.watchflash
 
 import android.Manifest
+import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.liu770172149.watchflash.capture.FlashDispatcher
+import io.github.liu770172149.watchflash.capture.FlashNotificationService
 import io.github.liu770172149.watchflash.data.AppPrefs
 import io.github.liu770172149.watchflash.data.PhoneCredential
 import io.github.liu770172149.watchflash.net.GatewayApi
@@ -54,6 +58,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val smsPermFlow = MutableStateFlow(false)
+    private val notifyGrantedFlow = MutableStateFlow(false)
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -74,7 +79,8 @@ class MainActivity : ComponentActivity() {
                         onOpenNotificationAccess = {
                             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         },
-                        smsPermissionFlow = smsPermFlow
+                        smsPermissionFlow = smsPermFlow,
+                        notifyGrantedFlow = notifyGrantedFlow
                     )
                 }
             }
@@ -89,6 +95,13 @@ class MainActivity : ComponentActivity() {
     private fun refreshPermissionState() {
         smsPermFlow.value =
             checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+        val nm = getSystemService(NotificationManager::class.java)
+        val listener = ComponentName(this, FlashNotificationService::class.java)
+        val granted = nm?.isNotificationListenerAccessGranted(listener) == true
+        notifyGrantedFlow.value = granted
+        if (granted && !FlashDispatcher.listenerConnected.value) {
+            runCatching { NotificationListenerService.requestRebind(listener) }
+        }
     }
 
     private fun requestRuntimePermissions() {
@@ -105,12 +118,14 @@ private fun MainScreen(
     prefs: AppPrefs,
     onRequestRuntimePerms: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
-    smsPermissionFlow: StateFlow<Boolean>
+    smsPermissionFlow: StateFlow<Boolean>,
+    notifyGrantedFlow: StateFlow<Boolean>
 ) {
     val scope = rememberCoroutineScope()
     val logs by FlashDispatcher.logs.collectAsState()
     val listenerConnected by FlashDispatcher.listenerConnected.collectAsState()
     val hasSmsPerm by smsPermissionFlow.collectAsState()
+    val hasNotifyGrant by notifyGrantedFlow.collectAsState()
 
     var cred by remember { mutableStateOf(prefs.loadCredential()) }
     var serverUrl by remember { mutableStateOf(prefs.lastServerUrl) }
@@ -295,8 +310,13 @@ private fun MainScreen(
                 ToggleRow("识别后立即本地提醒（可经运动健康同步到手表）", mirrorOn) {
                     mirrorOn = it; prefs.watchMirrorNotifyEnabled = it
                 }
+                val notifyStatus = when {
+                    !hasNotifyGrant -> "未授权"
+                    listenerConnected -> "已连接"
+                    else -> "已授权(连接中)"
+                }
                 Text(
-                    "通知服务：${if (listenerConnected) "已连接" else "未连接"} ｜ 短信权限：${if (hasSmsPerm) "已授予" else "未授予"}",
+                    "通知服务：$notifyStatus ｜ 短信权限：${if (hasSmsPerm) "已授予" else "未授予"}",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
