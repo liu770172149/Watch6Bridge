@@ -64,6 +64,8 @@ interface RetryWaiter {
 
 export class GatewayClient {
   private active: http.HttpRequest[] = [];
+  private activeGets: http.HttpRequest[] = [];
+  private routeAborted: http.HttpRequest[] = [];
   private retryTimers: RetryWaiter[] = [];
 
   private generation: number = 0;
@@ -71,12 +73,17 @@ export class GatewayClient {
 
   constructor(monitor: NetworkMonitor) {
     this.monitor = monitor;
+    this.monitor.setOnBoundLost((): void => {
+      this.abortInFlightGets();
+    });
   }
 
   cancelAll(): void {
     this.generation += 1;
     const snapshot: http.HttpRequest[] = this.active.slice();
     this.active = [];
+    this.activeGets = [];
+    this.routeAborted = [];
     for (let i: number = 0; i < snapshot.length; i++) {
       try {
         snapshot[i].destroy();
@@ -89,6 +96,22 @@ export class GatewayClient {
     for (let i: number = 0; i < timers.length; i++) {
       clearTimeout(timers[i].id);
       timers[i].resolve();
+    }
+  }
+
+  // 仅在绑定的旧网络已 netLost 时中止在途只读 GET；POST/DELETE 写操作严禁中止。
+  private abortInFlightGets(): void {
+    const snapshot: http.HttpRequest[] = this.activeGets.slice();
+    this.activeGets = [];
+    for (let i: number = 0; i < snapshot.length; i++) {
+      const req: http.HttpRequest = snapshot[i];
+      this.removeFrom(this.active, req);
+      this.routeAborted.push(req);
+      try {
+        req.destroy();
+      } catch (_) {
+        // Ignore already destroyed requests.
+      }
     }
   }
 
@@ -106,10 +129,10 @@ export class GatewayClient {
     });
   }
 
-  private removeActive(req: http.HttpRequest): void {
-    const idx: number = this.active.indexOf(req);
+  private removeFrom(list: http.HttpRequest[], req: http.HttpRequest): void {
+    const idx: number = list.indexOf(req);
     if (idx >= 0) {
-      this.active.splice(idx, 1);
+      list.splice(idx, 1);
     }
   }
 
@@ -137,6 +160,9 @@ export class GatewayClient {
   ): Promise<RawHttpResult> {
     const req: http.HttpRequest = http.createHttp();
     this.active.push(req);
+    if (method === http.RequestMethod.GET) {
+      this.activeGets.push(req);
+    }
     try {
       if (beforeSend !== undefined && !beforeSend()) { throw new Error('操作已过期'); }
       const resp = await req.request(url, {
@@ -154,12 +180,15 @@ export class GatewayClient {
     } catch (error) {
       const errCode: number = (error as BusinessError)?.code ?? 0;
       hilog.warn(0x0001, TAG, 'http transport failed method=%{public}s code=%{public}d', `${method}`, errCode);
-      if (method === http.RequestMethod.GET && this.active.indexOf(req) >= 0) {
+      const abortedOnLoss: boolean = this.routeAborted.indexOf(req) >= 0;
+      if (!abortedOnLoss && method === http.RequestMethod.GET && this.active.indexOf(req) >= 0) {
         this.monitor.avoidFailedRoute();
       }
       throw new GatewayApiError(0, 'network_error', '', true, '网络或证书校验失败');
     } finally {
-      this.removeActive(req);
+      this.removeFrom(this.active, req);
+      this.removeFrom(this.activeGets, req);
+      this.removeFrom(this.routeAborted, req);
       try {
         req.destroy();
       } catch (_) {

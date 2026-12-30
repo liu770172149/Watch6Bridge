@@ -3,6 +3,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 
 const TAG: string = 'WatchHomeAssNet';
+const ROUTE_COOLDOWN_MS: number = 10000;
+const CAP_DEBOUNCE_MS: number = 200;
 
 /**
  * Monitors connectivity and prefers a validated direct Wi-Fi / Cellular route
@@ -17,20 +19,30 @@ export class NetworkMonitor {
   private stateVersion: number = 0;
   private failedUntil: Map<number, number> = new Map<number, number>();
   private listener: (online: boolean) => void = (): void => {};
+  private routeReadyListener: () => void = (): void => {};
+  private boundLostListener: () => void = (): void => {};
   private binding: Promise<void> = Promise.resolve();
   private boundId: number = -1;
   private lostId: number = -1;
   private pinned: boolean = false;
   private pinningId: number = -1;
+  private unbindHandle: connection.NetHandle | null = null;
+  private capabilityTimer: number = -1;
   private active: boolean = false;
   private activeGen: number = 0;
 
-  start(onChange: (online: boolean) => void): void {
+  setOnBoundLost(cb: () => void): void {
+    this.boundLostListener = cb;
+  }
+
+  start(onChange: (online: boolean) => void, onRouteReady?: () => void): void {
     this.listener = onChange;
+    this.routeReadyListener = onRouteReady !== undefined ? onRouteReady : (): void => {};
     if (!this.active) {
       this.active = true;
       this.activeGen += 1;
       this.lostId = -1;
+      this.failedUntil.clear();
     }
     this.refreshState();
     this.ensureRoute().catch((): void => {});
@@ -74,16 +86,37 @@ export class NetworkMonitor {
       if (!this.isWatcherActive(conn)) {
         return;
       }
-      if (this.lostId === net.netId) {
-        this.lostId = -1;
+      if (net.netId > 0) {
+        if (this.lostId === net.netId) {
+          this.lostId = -1;
+        }
+        this.failedUntil.delete(net.netId);
       }
       this.ensureRoute().catch((): void => {});
     });
-    conn.on('netCapabilitiesChange', (_info: connection.NetCapabilityInfo): void => {
+    conn.on('netCapabilitiesChange', (info: connection.NetCapabilityInfo): void => {
       if (!this.isWatcherActive(conn)) {
         return;
       }
-      this.ensureRoute().catch((): void => {});
+      if (info !== undefined && info.netHandle !== undefined && info.netHandle.netId > 0) {
+        const caps: connection.NetCap[] = info.netCap?.networkCap ?? [];
+        if (caps.indexOf(connection.NetCap.NET_CAPABILITY_VALIDATED) >= 0) {
+          this.failedUntil.delete(info.netHandle.netId);
+        }
+      }
+      if (this.boundId <= 0) {
+        this.ensureRoute().catch((): void => {});
+        return;
+      }
+      if (this.capabilityTimer >= 0) {
+        return;
+      }
+      this.capabilityTimer = setTimeout((): void => {
+        this.capabilityTimer = -1;
+        if (this.isWatcherActive(conn)) {
+          this.ensureRoute().catch((): void => {});
+        }
+      }, CAP_DEBOUNCE_MS);
     });
     conn.on('netUnavailable', (): void => {
       if (!this.isWatcherActive(conn)) {
@@ -95,10 +128,15 @@ export class NetworkMonitor {
       if (!this.isWatcherActive(conn)) {
         return;
       }
+      if (net.netId > 0) {
+        this.failedUntil.delete(net.netId);
+      }
       if (net.netId > 0 && (net.netId === this.boundId || net.netId === this.pinningId)) {
         this.lostId = net.netId;
         this.boundId = -1;
         this.refreshState();
+        // 立刻通知中止旧线路在途只读 GET，避免串行队列干等 TCP 超时。
+        this.boundLostListener();
         const gen: number = this.activeGen;
         this.enqueue(async (): Promise<void> => {
           if (!this.isActive(gen)) {
@@ -172,7 +210,7 @@ export class NetworkMonitor {
       this.failedUntil.forEach((until: number, id: number): void => {
         if (until <= now) { this.failedUntil.delete(id); }
       });
-      this.failedUntil.set(this.boundId, now + 30000);
+      this.failedUntil.set(this.boundId, now + ROUTE_COOLDOWN_MS);
     }
   }
 
@@ -191,14 +229,38 @@ export class NetworkMonitor {
     return (this.failedUntil.get(id) ?? 0) > Date.now();
   }
 
+  private async resolveUnbindHandle(): Promise<connection.NetHandle | null> {
+    try {
+      const def: connection.NetHandle = await connection.getDefaultNet();
+      if (def !== undefined && def !== null) {
+        return def;
+      }
+    } catch (_) {
+      // Wi-Fi 切换瞬间系统可能暂时无默认网，回退枚举或使用缓存的 SDK NetHandle。
+    }
+    try {
+      const nets: connection.NetHandle[] = await connection.getAllNets();
+      if (nets.length > 0 && nets[0] !== undefined && nets[0] !== null) {
+        return nets[0];
+      }
+    } catch (_) {
+      // Ignore enumeration failure and try cached handle.
+    }
+    return this.unbindHandle;
+  }
+
   private async useSystemRoute(gen: number, force: boolean = false): Promise<void> {
     this.boundId = -1;
     if (force || this.pinned) {
       // 未确认解绑前保留绑定标记；下一次选路/退出仍会重试。
       this.pinned = true;
       try {
-        const handle: connection.NetHandle = await connection.getDefaultNet();
+        const handle: connection.NetHandle | null = await this.resolveUnbindHandle();
+        if (handle === null) {
+          throw new Error('no sdk handle');
+        }
         handle.netId = 0;
+        this.unbindHandle = handle;
         await connection.setAppNet(handle);
         this.pinned = false;
         hilog.info(0x0001, TAG, 'explicit network binding cleared');
@@ -223,10 +285,15 @@ export class NetworkMonitor {
       await this.useSystemRoute(gen);
       return;
     }
+    const prevPinned: boolean = this.pinned;
+    const prevBoundId: number = this.boundId;
     try {
       if (!this.pinned || this.boundId !== net.netId) {
         this.pinningId = net.netId;
         await connection.setAppNet(net);
+        if (this.unbindHandle === null) {
+          this.unbindHandle = net;
+        }
         hilog.info(0x0001, TAG, 'bound to %{public}s', label);
       }
     } catch (error) {
@@ -249,6 +316,9 @@ export class NetworkMonitor {
     this.stateVersion += 1;
     this.boundId = net.netId;
     this.listener(true);
+    if (!prevPinned || prevBoundId !== net.netId) {
+      this.routeReadyListener();
+    }
   }
 
   private async selectBest(gen: number): Promise<void> {
@@ -323,12 +393,18 @@ export class NetworkMonitor {
   }
 
   stop(): void {
+    if (this.capabilityTimer >= 0) {
+      clearTimeout(this.capabilityTimer);
+      this.capabilityTimer = -1;
+    }
     this.pending = null;
     this.defaultWatch = null;
     this.directWatch = null;
     this.active = false;
     this.activeGen += 1;
     this.boundId = -1;
+    this.failedUntil.clear();
+    this.routeReadyListener = (): void => {};
     const old: connection.NetConnection[] = this.watchers;
     this.watchers = [];
     for (let i: number = 0; i < old.length; i++) {

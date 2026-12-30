@@ -435,6 +435,31 @@ async function main(): Promise<void> {
   expect(deletedCardPaths.length, 4, 'expiry never issues DELETE');
   app.onDestroy();
 
+  // Wi-Fi switch recovery: stale/failed foreground dashboard auto-refreshes when new route binds; fresh dashboard skips redundant fetch.
+  resetMocks();
+  hooks.credential = cred;
+  let recoveryGets = 0;
+  hooks.http = async () => { throw Error('wifi switching'); };
+  app = new AppController();
+  await app.bootstrap();
+  expect(AppStorage.get('dashboardStale'), true, 'initial wifi switch leaves dashboard stale');
+  expect(AppStorage.get('hasSyncedOnce'), false, 'initial wifi switch not yet synced');
+  hooks.http = async (url) => {
+    if (new URL(url).pathname.endsWith('/dashboard')) {
+      recoveryGets++;
+      return json(200, { ...base, revision: 3, staleAfterSec: 30, groups: [{ id: 'mock_group', title: 'Test', items: [low] }] });
+    }
+    throw Error('unexpected route');
+  };
+  hooks.onRouteReady();
+  await until(() => AppStorage.get('hasSyncedOnce') === true && AppStorage.get('dashboardStale') === false);
+  expect(recoveryGets, 1, 'route ready auto-refreshes stale dashboard once');
+  hooks.onNetChange(false);
+  hooks.onNetChange(true);
+  await new Promise<void>(r => setTimeout(r, 360));
+  expect(recoveryGets, 1, 'fresh dashboard skips redundant recovery refresh');
+  app.onDestroy();
+
   console.log('Controller regression assertions passed: ' + passed);
 }
 function notBusy(): boolean { return AppStorage.get('busyActionId') === ''; }

@@ -106,6 +106,8 @@ export class AppController {
   private flashDeleting: boolean = false;
   private flashEpoch: number = 0;
   private flashTimer: number = -1;
+  private recoveryTimer: number = -1;
+  private lastNetworkOnline: boolean = true;
   private initialized: boolean = false;
   private inForeground: boolean = true;
 
@@ -137,10 +139,45 @@ export class AppController {
     AppStorage.setOrCreate('credentialBlocked', blocked);
   }
 
+  private shouldAutoRecoverDashboard(): boolean {
+    return this.isDashboardActive() &&
+      !this.actionWorking &&
+      !this.flashDeleting &&
+      !this.credentialWorking &&
+      AppStorage.get<boolean>('refreshing') !== true &&
+      AppStorage.get<boolean>('pendingUnresolved') !== true &&
+      (AppStorage.get<boolean>('dashboardStale') === true || AppStorage.get<boolean>('hasSyncedOnce') !== true);
+  }
+
+  private scheduleNetworkRecoveryRefresh(): void {
+    if (!this.shouldAutoRecoverDashboard()) {
+      return;
+    }
+    if (this.recoveryTimer >= 0) {
+      return;
+    }
+    this.recoveryTimer = setTimeout((): void => {
+      this.recoveryTimer = -1;
+      if (this.shouldAutoRecoverDashboard()) {
+        this.refreshDashboard(false).catch((): void => {});
+      }
+    }, 300);
+  }
+
   private startNetMonitor(): void {
-    this.netMonitor.start((online: boolean): void => {
-      AppStorage.setOrCreate('networkOnline', online);
-    });
+    this.netMonitor.start(
+      (online: boolean): void => {
+        const wasOffline: boolean = !this.lastNetworkOnline;
+        this.lastNetworkOnline = online;
+        AppStorage.setOrCreate('networkOnline', online);
+        if (online && wasOffline) {
+          this.scheduleNetworkRecoveryRefresh();
+        }
+      },
+      (): void => {
+        this.scheduleNetworkRecoveryRefresh();
+      }
+    );
   }
 
   async bootstrap(): Promise<void> {
@@ -230,6 +267,10 @@ export class AppController {
     this.flashEpoch += 1;
     this.stopFlashTimer();
     this.client.cancelAll();
+    if (this.recoveryTimer >= 0) {
+      clearTimeout(this.recoveryTimer);
+      this.recoveryTimer = -1;
+    }
     if (this.staleTimer >= 0) {
       clearTimeout(this.staleTimer);
       this.staleTimer = -1;

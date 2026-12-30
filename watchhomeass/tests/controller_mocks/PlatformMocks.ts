@@ -20,8 +20,13 @@ export class CtxHolder { static ctx: common.Context | null = {}; }
 export const hilog = { warn: (..._args: unknown[]) => {}, info: (..._args: unknown[]) => {} };
 export const Haptics = { tapConfirm: () => {} };
 export class NetworkMonitor {
-  start(cb: (online: boolean) => void): void {
+  setOnBoundLost(cb: () => void): void {
+    hooks.onBoundLost = cb;
+  }
+  start(cb: (online: boolean) => void, onRouteReady?: () => void): void {
     hooks.netMonitorStarts += 1;
+    hooks.onNetChange = cb;
+    hooks.onRouteReady = onRouteReady ?? (() => {});
     cb(true);
   }
   async ensureRoute(): Promise<void> {
@@ -92,7 +97,10 @@ export const hooks = {
   netMonitorStarts: 0,
   netMonitorStops: 0,
   beforeRequest: null as null | (() => Promise<void>),
-  routeEnsures: 0
+  routeEnsures: 0,
+  onNetChange: (_online: boolean): void => {},
+  onRouteReady: (): void => {},
+  onBoundLost: (): void => {}
 };
 let uuidN = 0;
 export function generateUuidV4(): string {
@@ -126,4 +134,7 @@ export function resetMocks(): void {
   hooks.netMonitorStarts = 0;
   hooks.netMonitorStops = 0;
   hooks.routeEnsures = 0;
+  hooks.onNetChange = () => {};
+  hooks.onRouteReady = () => {};
+  hooks.onBoundLost = () => {};
 }
