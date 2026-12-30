@@ -80,6 +80,11 @@ func TestParse12306Mail(t *testing.T) {
 	if refund == nil || !refund.Refund || refund.DedupeKey != "train:2026-12-30:G1234" {
 		t.Fatalf("expected refund action, got %+v", refund)
 	}
+
+	officialRefund := Parse12306Mail("网上购票系统-用户退票通知", "您所购2026年12月30日G1234次列车05车08F号已为您成功办理了退票业务，应退票款将按原支付渠道退还。", now, now)
+	if officialRefund == nil || !officialRefund.Refund || officialRefund.Review || officialRefund.DedupeKey != "train:2026-12-30:G1234" {
+		t.Fatalf("expected official 12306 refund wording to match, got %+v", officialRefund)
+	}
 }
 
 func TestMail163SyncerRequiresRFC2971IDAndAppliesGBKAndRefund(t *testing.T) {
@@ -122,7 +127,12 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesGBKAndRefund(t *testing.T) {
 	var mu sync.Mutex
 	mails := map[string]mockMail{
 		"100": makeMock(oversizedPromo),
-		"101": makeMock(ticketRaw),
+		"130": makeMock(ticketRaw),
+	}
+	// Seed >maxMailsPerSync non-12306 notifications ahead of the 12306 ticket
+	// to verify header scanning skips past noisy inboxes in one sync cycle.
+	for i := 101; i <= 125; i++ {
+		mails[fmt.Sprint(i)] = makeMock("From: notify@example.invalid\r\nSubject: Build Notice\r\n\r\nRoutine notice")
 	}
 	sawID := false
 
@@ -169,6 +179,11 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesGBKAndRefund(t *testing.T) {
 						}
 						_, _ = fmt.Fprintf(c, "* OK [UIDVALIDITY 7] valid\r\n%s OK [READ-ONLY] EXAMINE completed\r\n", tag)
 					case strings.HasPrefix(upper, "UID SEARCH "):
+						// Emulate real imap.163.com quirk: FROM filters silently return OK with 0 UIDs.
+						if strings.Contains(upper, " FROM ") {
+							_, _ = fmt.Fprintf(c, "* SEARCH\r\n%s OK SEARCH completed\r\n", tag)
+							continue
+						}
 						mu.Lock()
 						uids := make([]string, 0, len(mails))
 						for u := range mails {
@@ -244,7 +259,7 @@ func TestMail163SyncerRequiresRFC2971IDAndAppliesGBKAndRefund(t *testing.T) {
 
 	// Second sync with refund email should remove the train card.
 	mu.Lock()
-	mails["102"] = makeMock(refundRaw)
+	mails["131"] = makeMock(refundRaw)
 	mu.Unlock()
 	status, err = syncer.SyncNow(context.Background())
 	if err != nil || status.LastResult != "ok" || status.SyncedCount != 1 {

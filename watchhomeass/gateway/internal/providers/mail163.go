@@ -33,10 +33,11 @@ import (
 )
 
 const (
-	default163IMAPAddr = "imap.163.com:993"
-	maxMailBytes       = 256 * 1024
-	maxMailsPerSync    = 20
-	mailLookbackDays   = 7
+	default163IMAPAddr   = "imap.163.com:993"
+	maxMailBytes         = 256 * 1024
+	maxMailsPerSync      = 20
+	maxHeaderScanPerSync = 120
+	mailLookbackDays     = 7
 )
 
 // Mail163Status exposes sanitized sync status to the local admin UI.
@@ -164,13 +165,17 @@ func (m *Mail163Syncer) cursorKey(validity string) string {
 }
 
 func pendingUIDs(uids []uint64, last uint64) []uint64 {
+	return pendingUIDsLimit(uids, last, maxMailsPerSync)
+}
+
+func pendingUIDsLimit(uids []uint64, last uint64, limit int) []uint64 {
 	sort.Slice(uids, func(i, j int) bool { return uids[i] < uids[j] })
 	var pending []uint64
 	for _, u := range uids {
 		if u > last {
 			pending = append(pending, u)
 			last = u
-			if len(pending) == maxMailsPerSync {
+			if len(pending) == limit {
 				break
 			}
 		}
@@ -219,11 +224,16 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 	if err != nil {
 		return applied, "queue_read_failed", err
 	}
-	pending := pendingUIDs(uids, last)
+	pending := pendingUIDsLimit(uids, last, maxHeaderScanPerSync)
 	if retry != 0 {
-		pending = append(pending[:min(len(pending), maxMailsPerSync-1)], retry)
+		pending = append(pending[:min(len(pending), maxHeaderScanPerSync-1)], retry)
 	}
+	bodyFetched := 0
+	skipNew := false
 	for _, u := range pending {
+		if skipNew && u != retry {
+			continue
+		}
 		cursor := strconv.FormatUint(u, 10)
 		failed := func(code string) (int, string, error) {
 			if err := m.store.DeferFetch(ctx, key, cursor, now); err != nil {
@@ -238,6 +248,12 @@ func (m *Mail163Syncer) runSync(ctx context.Context, now time.Time) (int, string
 		}
 		var actions []store.MailAction
 		if is12306Message(from, subject) && size <= maxMailBytes {
+			if u != retry && bodyFetched >= maxMailsPerSync {
+				// Keep unprocessed 12306 UIDs above cursor for the next sync cycle.
+				skipNew = true
+				continue
+			}
+			bodyFetched++
 			raw, err := c.uidFetchBodyPeek(u)
 			if err != nil || len(raw) == 0 {
 				return failed("imap_body_failed")
@@ -397,14 +413,12 @@ func imapDate(t time.Time) string {
 }
 
 func (c *imapClient) uidSearch12306(since time.Time) ([]uint64, error) {
+	// 163.com IMAP silently returns OK with 0 UIDs for FROM queries;
+	// fetch all UIDs since the lookback date and filter From/Subject locally.
 	dateStr := imapDate(since)
-	lines, err := c.cmd(fmt.Sprintf(`UID SEARCH SINCE %s FROM "12306"`, dateStr))
+	lines, err := c.cmd("UID SEARCH SINCE " + dateStr)
 	if err != nil {
-		// Fallback to SINCE-only search and filter locally on From/Subject.
-		lines, err = c.cmd("UID SEARCH SINCE " + dateStr)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	var out []uint64
 	for _, line := range lines {
@@ -662,7 +676,7 @@ var (
 	seatRE          = regexp.MustCompile(`(\d{1,2})车(?:厢)?\s*(\d{1,3}[A-Fa-f]?号?|无座|上铺|中铺|下铺)`)
 	stationPairRE   = regexp.MustCompile(`([\p{Han}]{2,8}站)\s*(?:开往|至|—|->|→|-)\s*([\p{Han}]{2,8}站)`)
 	gateRE          = regexp.MustCompile(`检票口[:：\s]*([A-Za-z0-9\-]+)`)
-	refundConfirmRE = regexp.MustCompile(`(已退票|退票成功|办理退票手续成功|退票业务已办理|成功办理退票)`)
+	refundConfirmRE = regexp.MustCompile(`(已退票|退票成功|办理退票手续成功|退票业务已办理|成功办理了?退票)`)
 )
 
 var refundUncertain = regexp.MustCompile(`失败|未成功|未退票|未完成|未办理|不成功|不予|取消退票|处理中|受理中|审核中|待审核|待确认|申请中|异常|尚未|如果|若已|如已|是否|未能|不能|无法|退票成功后|退票成功前|未确认|未能成功|退票不成功|未实际退票|退票须知|退票规则|退票说明`)
