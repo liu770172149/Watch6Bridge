@@ -42,12 +42,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import android.net.Uri
 import io.github.liu770172149.watchflash.capture.FlashDispatcher
 import io.github.liu770172149.watchflash.capture.FlashNotificationService
 import io.github.liu770172149.watchflash.data.AppPrefs
 import io.github.liu770172149.watchflash.data.PhoneCredential
+import io.github.liu770172149.watchflash.net.AppUpdater
 import io.github.liu770172149.watchflash.net.GatewayApi
 import io.github.liu770172149.watchflash.net.GatewayApiException
+import io.github.liu770172149.watchflash.net.OtaVersionInfo
 import io.github.liu770172149.watchflash.net.RemoteFlashCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +58,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val smsPermFlow = MutableStateFlow(false)
@@ -68,6 +73,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppUpdater.clearCachedApk(this)
         refreshPermissionState()
         val prefs = AppPrefs(this)
         setContent {
@@ -79,6 +85,10 @@ class MainActivity : ComponentActivity() {
                         onOpenNotificationAccess = {
                             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         },
+                        onDownloadOta = { info, onProgress ->
+                            AppUpdater.downloadAndVerifyApk(applicationContext, info, onProgress)
+                        },
+                        onInstallOta = { apkFile -> installOtaApk(apkFile) },
                         smsPermissionFlow = smsPermFlow,
                         notifyGrantedFlow = notifyGrantedFlow
                     )
@@ -104,6 +114,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun installOtaApk(apkFile: File): Boolean {
+        if (!packageManager.canRequestPackageInstalls()) {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return false
+        }
+        startActivity(AppUpdater.buildInstallIntent(this, apkFile))
+        return true
+    }
+
     private fun requestRuntimePermissions() {
         val reqs = mutableListOf(Manifest.permission.RECEIVE_SMS)
         if (Build.VERSION.SDK_INT >= 33) {
@@ -118,6 +142,8 @@ private fun MainScreen(
     prefs: AppPrefs,
     onRequestRuntimePerms: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
+    onDownloadOta: (OtaVersionInfo, (Int) -> Unit) -> File,
+    onInstallOta: (File) -> Boolean,
     smsPermissionFlow: StateFlow<Boolean>,
     notifyGrantedFlow: StateFlow<Boolean>
 ) {
@@ -134,6 +160,14 @@ private fun MainScreen(
     var confirmForget by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var cards by remember { mutableStateOf<List<RemoteFlashCard>>(emptyList()) }
+
+    var otaChecking by remember { mutableStateOf(false) }
+    var otaDownloading by remember { mutableStateOf(false) }
+    val otaProgressFlow = remember { MutableStateFlow(0) }
+    val otaProgress by otaProgressFlow.collectAsState()
+    var otaMessage by remember { mutableStateOf("") }
+    var otaLatest by remember { mutableStateOf<OtaVersionInfo?>(null) }
+    var downloadedApk by remember { mutableStateOf<File?>(null) }
 
     var notifyOn by remember { mutableStateOf(prefs.notifyCaptureEnabled) }
     var smsOn by remember { mutableStateOf(prefs.smsCaptureEnabled) }
@@ -382,6 +416,116 @@ private fun MainScreen(
                     Text("最近脱敏解析记录（不含原文）", style = MaterialTheme.typography.titleSmall)
                     for (item in logs.take(8)) {
                         Text("${item.time} [${item.channel}] ${item.outcome}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("4. 应用版本与在线更新", style = MaterialTheme.typography.titleMedium)
+                val shortLocalSha = BuildConfig.GIT_SHA.take(7)
+                Text(
+                    "当前版本：v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE} · $shortLocalSha)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (otaMessage.isNotEmpty()) {
+                    Text(otaMessage, style = MaterialTheme.typography.bodySmall)
+                }
+                val latest = otaLatest
+                if (latest != null) {
+                    val sizeMb = if (latest.apkSize > 0) {
+                        String.format(Locale.ROOT, "%.2f MB", latest.apkSize / (1024.0 * 1024.0))
+                    } else ""
+                    Text(
+                        buildString {
+                            append("远端新版：v${latest.versionName} (${latest.shortSha})")
+                            if (sizeMb.isNotEmpty()) append(" · $sizeMb")
+                        },
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    if (latest.commitTitle.isNotEmpty()) {
+                        Text("更新说明：${latest.commitTitle}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !otaChecking && !otaDownloading,
+                        onClick = {
+                            scope.launch {
+                                otaChecking = true
+                                otaMessage = "正在从 GitHub 查询最新构建…"
+                                try {
+                                    val info = withContext(Dispatchers.IO) { AppUpdater.checkLatest() }
+                                    val newer = AppUpdater.hasNewerVersion(
+                                        info,
+                                        BuildConfig.VERSION_CODE,
+                                        BuildConfig.GIT_SHA
+                                    )
+                                    if (newer) {
+                                        otaLatest = info
+                                        downloadedApk = null
+                                        otaMessage = "发现新版本，校验 SHA-256 后可直接覆盖安装并保留飞牛配对"
+                                    } else {
+                                        otaLatest = null
+                                        downloadedApk = null
+                                        otaMessage = "已是最新版本（远端 v${info.versionName} · ${info.shortSha}）"
+                                    }
+                                } catch (e: Exception) {
+                                    otaMessage = e.message ?: "检查更新失败，请确认可访问 GitHub"
+                                } finally {
+                                    otaChecking = false
+                                }
+                            }
+                        }
+                    ) { Text(if (otaChecking) "检查中…" else "检查更新") }
+
+                    if (latest != null) {
+                        val readyApk = downloadedApk?.takeIf { it.isFile }
+                        Button(
+                            enabled = !otaChecking && !otaDownloading,
+                            onClick = {
+                                if (readyApk != null) {
+                                    val started = onInstallOta(readyApk)
+                                    otaMessage = if (started) {
+                                        "已唤起系统安装器，请确认覆盖更新"
+                                    } else {
+                                        "请先在系统设置允许「腕上闪卡」安装应用更新，返回后点「立即安装」"
+                                    }
+                                    return@Button
+                                }
+                                scope.launch {
+                                    otaDownloading = true
+                                    otaProgressFlow.value = 0
+                                    otaMessage = "正在下载并校验安装包…"
+                                    try {
+                                        val file = withContext(Dispatchers.IO) {
+                                            onDownloadOta(latest) { pct -> otaProgressFlow.value = pct }
+                                        }
+                                        downloadedApk = file
+                                        val started = onInstallOta(file)
+                                        otaMessage = if (started) {
+                                            "校验通过，已唤起系统安装器（覆盖安装将保留配对信息）"
+                                        } else {
+                                            "安装包已校验就绪；请先允许安装未知应用，返回后点「立即安装」"
+                                        }
+                                    } catch (e: Exception) {
+                                        downloadedApk = null
+                                        otaMessage = e.message ?: "下载或校验失败"
+                                    } finally {
+                                        otaDownloading = false
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(
+                                when {
+                                    otaDownloading -> "下载中 ${otaProgress}%…"
+                                    readyApk != null -> "立即安装"
+                                    else -> "下载并更新"
+                                }
+                            )
+                        }
                     }
                 }
             }

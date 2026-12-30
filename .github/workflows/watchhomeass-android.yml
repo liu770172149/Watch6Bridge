@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: watchhomeass-android-${{ github.ref }}
@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -45,7 +46,6 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;35.0.0'
 
       - name: Prepare persistent signing keystore
-        if: github.ref == 'refs/heads/main'
         env:
           WATCHFLASH_KEYSTORE_B64: ${{ secrets.WATCHFLASH_KEYSTORE_B64 }}
         run: |
@@ -63,6 +63,7 @@ jobs:
       - name: Run unit tests and compile Debug APK
         working-directory: watchhomeass/android
         env:
+          WATCHFLASH_GIT_SHA: ${{ github.sha }}
           WATCHFLASH_STORE_PASSWORD: ${{ secrets.WATCHFLASH_STORE_PASSWORD }}
           WATCHFLASH_KEY_ALIAS: ${{ secrets.WATCHFLASH_KEY_ALIAS }}
           WATCHFLASH_KEY_PASSWORD: ${{ secrets.WATCHFLASH_KEY_PASSWORD }}
@@ -72,16 +73,74 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/watchflash.p12"
 
-      - name: Verify APK and compute SHA-256
+      - name: Verify APK, compute SHA-256, and generate OTA manifest
         working-directory: watchhomeass/android
+        env:
+          GIT_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
+          set -euo pipefail
           apk=app/build/outputs/apk/debug/app-debug.apk
           test -s "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk"
           mkdir -p dist
           cp "$apk" dist/WatchFlash-debug.apk
-          cd dist
-          sha256sum WatchFlash-debug.apk > SHA256SUMS.txt
+          (cd dist && sha256sum WatchFlash-debug.apk > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, re, subprocess
+          from pathlib import Path
+
+          gradle_txt = Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          vc = int(re.search(r'versionCode\s*=\s*(\d+)', gradle_txt).group(1))
+          vn = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_txt).group(1)
+          apk_path = Path("dist/WatchFlash-debug.apk")
+          apk_bytes = apk_path.read_bytes()
+          sha256 = hashlib.sha256(apk_bytes).hexdigest()
+          git_sha = os.environ["GIT_SHA"].strip()
+          repo = os.environ["GITHUB_REPOSITORY"].strip()
+          title = subprocess.check_output(["git", "log", "-1", "--pretty=%s"], text=True).strip()[:80]
+          built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          manifest = {
+              "schemaVersion": 1,
+              "versionCode": vc,
+              "versionName": vn,
+              "gitSha": git_sha,
+              "shortSha": git_sha[:7],
+              "commitTitle": title,
+              "builtAt": built_at,
+              "apkName": "WatchFlash-debug.apk",
+              "apkSize": len(apk_bytes),
+              "apkSha256": sha256,
+              "downloadUrl": f"https://github.com/{repo}/releases/download/watchflash-latest/WatchFlash-debug.apk",
+              "releaseUrl": f"https://github.com/{repo}/releases/tag/watchflash-latest",
+          }
+          Path("dist/version.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print("Generated OTA version.json:", json.dumps(manifest, ensure_ascii=False))
+          PY
+
+      - name: Publish rolling OTA prerelease
+        working-directory: watchhomeass/android
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          short_sha="${GIT_SHA:0:7}"
+          commit_title="$(git log -1 --pretty=%s)"
+          notes="WatchFlash 手机伴侣滚动构建（仅用于本机 OTA 更新）。
+
+          - 提交：\`${short_sha}\` ${commit_title}
+          - 校验：见 \`SHA256SUMS.txt\` 与 \`version.json\`"
+          if gh release view watchflash-latest >/dev/null 2>&1; then
+            # Upload APK and checksum first so version.json always points to the already-uploaded APK.
+            gh release upload watchflash-latest dist/WatchFlash-debug.apk dist/SHA256SUMS.txt --clobber
+            gh release upload watchflash-latest dist/version.json --clobber
+            gh release edit watchflash-latest --prerelease --title "WatchFlash 手机伴侣最新构建" --notes "$notes"
+          else
+            gh release create watchflash-latest \
+              dist/WatchFlash-debug.apk dist/SHA256SUMS.txt dist/version.json \
+              --prerelease --target main --title "WatchFlash 手机伴侣最新构建" --notes "$notes"
+          fi
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v5
